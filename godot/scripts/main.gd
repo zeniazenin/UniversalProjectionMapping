@@ -1,0 +1,389 @@
+## Control window: setup wizard for connecting the camera and projector and running
+## automatic calibration. The projector gets its own fullscreen window (ProjectorOutput).
+extends Control
+
+const CALIBRATION_PATH := "user://calibration.pmcal"
+const SETTINGS_PATH := "user://settings.cfg"
+
+enum Step { CONNECT, PLACE, CAPTURE, RESULT }
+
+const HINT_ICONS := {
+	"turn_left": "←", "turn_right": "→", "tilt_up": "↑", "tilt_down": "↓",
+	"move_back": "⤢", "move_closer": "⤡", "focus": "◎", "too_bright": "☀",
+	"too_dark": "☾", "not_found": "?", "no_camera": "…", "good": "✓",
+}
+
+var core: Object  # ProjectionCore from the GDExtension
+var projector: ProjectorOutput
+var step := Step.CONNECT
+var settings := ConfigFile.new()
+
+# UI
+var camera_view: CameraView
+var step_labels: Array[Label] = []
+var panel: VBoxContainer
+var status_label: Label
+var screen_select: OptionButton
+var camera_source: LineEdit
+var pattern_delay: SpinBox
+var hint_icon: Label
+var hint_text: Label
+var start_button: Button
+var progress: ProgressBar
+
+var _preview_accum := 0.0
+var _analysis_accum := 0.0
+var _capturing := false
+var _simulated := false
+var _cancel_capture := false
+
+
+func _ready() -> void:
+	settings.load(SETTINGS_PATH)
+	_build_layout()
+	projector = ProjectorOutput.new()
+	add_child(projector)
+	projector.hide()
+	projector.image_shown.connect(func(img: Image):
+		if _simulated and core:
+			core.sim_set_projected(img))
+
+	if not ClassDB.class_exists("ProjectionCore"):
+		_set_status("The vision extension isn't built yet. See README: build gdextension, then restart.", true)
+		_show_connect_step()
+		return
+	core = ClassDB.instantiate("ProjectionCore")
+	if core.load_calibration(CALIBRATION_PATH):
+		var info: Dictionary = core.calibration_info()
+		_set_status("Loaded saved calibration (%.2f px error, %d%% measured)." % [info.rms_error, int(info.coverage * 100)])
+	_show_connect_step()
+
+
+func _process(delta: float) -> void:
+	if core == null or not core.is_camera_open():
+		return
+	_preview_accum += delta
+	if _preview_accum >= 1.0 / 15.0:  # 15 fps preview is plenty and keeps the UI light
+		_preview_accum = 0.0
+		var frame: Image = core.get_camera_frame()
+		if frame:
+			camera_view.set_frame(frame)
+	if step == Step.PLACE:
+		_analysis_accum += delta
+		if _analysis_accum >= 0.2:
+			_analysis_accum = 0.0
+			_update_placement()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	# Panic key: black out the projector immediately.
+	if event is InputEventKey and event.pressed and event.keycode == KEY_B:
+		projector.show_black()
+		_set_status("Projector blacked out. Continue a step to show content again.")
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and _capturing:
+		_cancel_capture = true
+
+
+# ---------------------------------------------------------------- layout
+
+func _build_layout() -> void:
+	var root := PanelContainer.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(root)
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 20)
+	root.add_child(margin)
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 16)
+	margin.add_child(outer)
+
+	var title := Label.new()
+	title.text = "Projection Mapper · Setup"
+	title.add_theme_font_size_override("font_size", 26)
+	outer.add_child(title)
+
+	var steps_row := HBoxContainer.new()
+	steps_row.add_theme_constant_override("separation", 28)
+	outer.add_child(steps_row)
+	for name in ["1  Connect", "2  Position camera", "3  Calibrate", "4  Check result"]:
+		var l := Label.new()
+		l.text = name
+		l.add_theme_font_size_override("font_size", 18)
+		steps_row.add_child(l)
+		step_labels.append(l)
+
+	var body := HBoxContainer.new()
+	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 20)
+	outer.add_child(body)
+
+	camera_view = CameraView.new()
+	camera_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	camera_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body.add_child(camera_view)
+
+	panel = VBoxContainer.new()
+	panel.custom_minimum_size = Vector2(380, 0)
+	panel.add_theme_constant_override("separation", 14)
+	body.add_child(panel)
+
+	status_label = Label.new()
+	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	status_label.add_theme_color_override("font_color", Color(0.7, 0.72, 0.78))
+	outer.add_child(status_label)
+
+
+func _clear_panel() -> void:
+	for c in panel.get_children():
+		c.queue_free()
+
+
+func _heading(text: String) -> void:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 20)
+	panel.add_child(l)
+
+
+func _paragraph(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_color_override("font_color", Color(0.78, 0.8, 0.85))
+	panel.add_child(l)
+	return l
+
+
+func _button(text: String, primary: bool, callback: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, 48)  # large touch targets, same layout works on tablets
+	if primary:
+		b.add_theme_font_size_override("font_size", 18)
+	b.pressed.connect(callback)
+	panel.add_child(b)
+	return b
+
+
+func _set_step(s: Step) -> void:
+	step = s
+	for i in step_labels.size():
+		var active := i == int(s)
+		step_labels[i].add_theme_color_override("font_color",
+			Color(0.35, 0.75, 1.0) if active else Color(0.5, 0.52, 0.58))
+
+
+func _set_status(text: String, error := false) -> void:
+	status_label.text = text
+	status_label.add_theme_color_override("font_color", Color(1, 0.5, 0.45) if error else Color(0.7, 0.72, 0.78))
+
+
+# ---------------------------------------------------------------- step 1: connect
+
+func _show_connect_step() -> void:
+	_set_step(Step.CONNECT)
+	_clear_panel()
+	_heading("Connect camera and projector")
+	_paragraph("Pick the screen your projector is connected to, and the camera mounted on it.")
+
+	var screen_label := Label.new()
+	screen_label.text = "Projector screen"
+	panel.add_child(screen_label)
+	screen_select = OptionButton.new()
+	screen_select.custom_minimum_size = Vector2(0, 44)
+	for i in DisplayServer.get_screen_count():
+		var sz := DisplayServer.screen_get_size(i)
+		screen_select.add_item("Screen %d  (%d × %d)%s" % [i + 1, sz.x, sz.y,
+			"  · this window" if i == DisplayServer.window_get_current_screen() else ""], i)
+	var default_screen: int = settings.get_value("setup", "screen",
+		1 if DisplayServer.get_screen_count() > 1 else 0)
+	if screen_select.item_count == 0:
+		screen_select.add_item("Screen 1", 0)
+	screen_select.select(clampi(default_screen, 0, screen_select.item_count - 1))
+	panel.add_child(screen_select)
+
+	var cam_label := Label.new()
+	cam_label.text = "Camera  (0, 1… for USB, an rtsp:// or http:// address, or \"sim\" to try it without hardware)"
+	cam_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	panel.add_child(cam_label)
+	camera_source = LineEdit.new()
+	camera_source.text = settings.get_value("setup", "camera", "0")
+	camera_source.custom_minimum_size = Vector2(0, 44)
+	panel.add_child(camera_source)
+
+	_button("Connect", true, _on_connect)
+	if core and core.has_calibration():
+		_button("Use saved calibration", false, func(): _show_result_step(core.calibration_info()))
+
+
+func _on_connect() -> void:
+	if core == null:
+		_set_status("The vision extension isn't loaded, so the camera can't be opened.", true)
+		return
+	var screen := screen_select.get_selected_id()
+	if screen == DisplayServer.window_get_current_screen() and DisplayServer.get_screen_count() > 1:
+		_set_status("That's the screen this window is on. Pick the projector's screen.", true)
+		return
+	settings.set_value("setup", "screen", screen)
+	settings.set_value("setup", "camera", camera_source.text.strip_edges())
+	settings.save(SETTINGS_PATH)
+
+	_set_status("Opening camera…")
+	_simulated = camera_source.text.strip_edges() == "sim"
+	if not core.is_camera_open() and not core.open_camera(camera_source.text.strip_edges(), 1280, 720):
+		_set_status(core.camera_error(), true)
+		return
+	core.set_auto_exposure(true)
+	projector.show_on_screen(screen)
+	_set_status("Connected. Projector is %d × %d." % [projector.resolution().x, projector.resolution().y])
+	_show_place_step()
+
+
+# ---------------------------------------------------------------- step 2: position camera
+
+func _show_place_step() -> void:
+	_set_step(Step.PLACE)
+	_clear_panel()
+	_heading("Position the camera")
+	_paragraph("The projector now shows a white grid. Move the camera until the whole grid is inside its view and the outline turns green.")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	panel.add_child(row)
+	hint_icon = Label.new()
+	hint_icon.add_theme_font_size_override("font_size", 56)
+	hint_icon.custom_minimum_size = Vector2(70, 0)
+	row.add_child(hint_icon)
+	hint_text = Label.new()
+	hint_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hint_text.add_theme_font_size_override("font_size", 20)
+	row.add_child(hint_text)
+
+	var delay_row := HBoxContainer.new()
+	panel.add_child(delay_row)
+	var dl := Label.new()
+	dl.text = "Pattern delay (ms)"
+	dl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	delay_row.add_child(dl)
+	pattern_delay = SpinBox.new()
+	pattern_delay.min_value = 100
+	pattern_delay.max_value = 2000
+	pattern_delay.step = 50
+	pattern_delay.value = settings.get_value("setup", "pattern_delay", 350)
+	pattern_delay.tooltip_text = "Wait after each pattern before capturing. Raise it for Wi-Fi cameras with lag."
+	delay_row.add_child(pattern_delay)
+
+	start_button = _button("Start calibration", true, _on_start_calibration)
+	start_button.disabled = true
+	_button("Start anyway", false, _on_start_calibration)
+	_button("Back", false, _show_connect_step)
+
+	# Record what the camera sees with the projector black, then show the placement grid.
+	projector.show_black()
+	await get_tree().create_timer(0.6).timeout
+	core.capture_ambient()
+	var res := projector.resolution()
+	projector.show_image(core.placement_pattern(res.x, res.y))
+
+
+func _update_placement() -> void:
+	var r: Dictionary = core.analyze_placement()
+	var first: Dictionary = r.hints[0]
+	var ready: bool = r.get("ready", false)
+	hint_icon.text = HINT_ICONS.get(first.kind, "•")
+	var lines := PackedStringArray()
+	for h in r.hints:
+		lines.append(h.text)
+	hint_text.text = "\n".join(lines)
+	hint_text.add_theme_color_override("font_color", Color(0.45, 0.95, 0.55) if ready else Color(1.0, 0.8, 0.4))
+	camera_view.set_corners(r.get("corners", []), Color(0.3, 0.9, 0.4) if ready else Color(1.0, 0.7, 0.2))
+	start_button.disabled = not ready
+
+
+# ---------------------------------------------------------------- step 3: capture patterns
+
+func _on_start_calibration() -> void:
+	settings.set_value("setup", "pattern_delay", pattern_delay.value)
+	settings.save(SETTINGS_PATH)
+	var delay_s: float = pattern_delay.value / 1000.0
+	_set_step(Step.CAPTURE)
+	_clear_panel()
+	_heading("Calibrating")
+	_paragraph("Keep the camera and projector still. This takes under a minute. Press Esc to cancel.")
+	progress = ProgressBar.new()
+	progress.custom_minimum_size = Vector2(0, 28)
+	panel.add_child(progress)
+	camera_view.set_corners([], Color.WHITE)
+
+	var res := projector.resolution()
+	core.calibration_begin(res.x, res.y)
+	var count: int = core.calibration_pattern_count()
+	progress.max_value = count
+
+	# Fixed exposure keeps brightness comparable between patterns.
+	projector.show_image(core.calibration_pattern(0))
+	await get_tree().create_timer(1.0).timeout
+	if not core.set_auto_exposure(false):
+		_set_status("This camera won't lock exposure; calibration usually still works.")
+
+	_capturing = true
+	_cancel_capture = false
+	for i in count:
+		if _cancel_capture:
+			_capturing = false
+			_set_status("Calibration cancelled.")
+			core.set_auto_exposure(true)
+			_show_place_step()
+			return
+		projector.show_image(core.calibration_pattern(i))
+		# Wait for the projector to show it, then for two fresh camera frames taken after that.
+		await get_tree().create_timer(delay_s).timeout
+		var target: int = core.get_frame_id() + 2
+		var waited := 0.0
+		while core.get_frame_id() < target and waited < 3.0:
+			await get_tree().process_frame
+			waited += get_process_delta_time()
+		if not core.calibration_capture(target):
+			_capturing = false
+			_set_status("The camera stopped sending frames during calibration. %s" % core.camera_error(), true)
+			core.set_auto_exposure(true)
+			_show_place_step()
+			return
+		progress.value = i + 1
+	_capturing = false
+
+	projector.show_black()
+	_paragraph("Solving…")
+	await get_tree().process_frame
+	var result: Dictionary = core.calibration_solve()
+	core.set_auto_exposure(true)
+	if not result.ok:
+		_set_status(result.get("error", "Calibration failed."), true)
+		_show_place_step()
+		return
+	core.save_calibration(CALIBRATION_PATH)
+	_show_result_step(result)
+
+
+# ---------------------------------------------------------------- step 4: result
+
+func _show_result_step(result: Dictionary) -> void:
+	_set_step(Step.RESULT)
+	_clear_panel()
+	var rms: float = result.get("rms_error", 0.0)
+	var coverage: float = result.get("coverage", 0.0)
+	var good := rms < 2.0 and coverage > 0.8
+	_heading("Calibration done" if good else "Calibration needs another try")
+	_paragraph("Alignment error: %.2f projector pixels\nMeasured area: %d%% of the projection" % [rms, int(coverage * 100)])
+	if coverage <= 0.8:
+		_paragraph("Parts of the projection weren't visible to the camera. They use an estimate, which can be off on non-flat surfaces.")
+	_paragraph("The projector shows the measured area in green. Saved, so you won't need to redo this unless the camera or projector moves.")
+	if projector.visible:
+		projector.show_image(core.calibration_coverage_image())
+	_button("Continue to scene scan", true, func(): _set_status("Scene scan is the next milestone (M2)."))
+	_button("Recalibrate", false, func():
+		if core.is_camera_open():
+			_show_place_step()
+		else:
+			_show_connect_step())

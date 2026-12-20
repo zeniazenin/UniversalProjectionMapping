@@ -1,0 +1,8 @@
+[gd_resource type="Theme" load_steps=2 format=3]
+
+[sub_resource type="StyleBoxFlat" id="panel"]
+bg_color = Color(0.08, 0.085, 0.1, 1)
+
+[resource]
+default_font_size = 16
+PanelContainer/styles/panel = SubResource("panel")

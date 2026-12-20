@@ -1,0 +1,58 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenCV
+        run: sudo apt-get update && sudo apt-get install -y libopencv-dev
+      - name: Core tests
+        run: |
+          cmake -S core -B build-core -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-core -j4
+          ./build-core/pm_core_tests
+      - name: Build extension
+        run: |
+          cmake -S gdextension -B build-ext -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-ext -j4
+      - name: End-to-end test with simulated camera
+        run: |
+          curl -sSL -o godot.zip https://github.com/godotengine/godot/releases/download/4.5-stable/Godot_v4.5-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --import || true
+          ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/e2e_sim.gd
+          ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/ui_sim.gd
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenCV (prebuilt)
+        run: choco install opencv -y --no-progress
+      - name: Core tests
+        shell: pwsh
+        run: |
+          cmake -S core -B build-core -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=C:/tools/opencv/build
+          cmake --build build-core --config Release
+          $env:PATH = "C:\tools\opencv\build\x64\vc16\bin;$env:PATH"
+          ./build-core/Release/pm_core_tests.exe
+      - name: Build extension
+        shell: pwsh
+        run: |
+          cmake -S gdextension -B build-ext -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=C:/tools/opencv/build
+          cmake --build build-ext --config Release
+          Copy-Item C:\tools\opencv\build\x64\vc16\bin\opencv_videoio_ffmpeg*.dll godot\bin\
+      - name: Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: projection-mapper-windows
+          path: |
+            godot
+            !godot/.godot

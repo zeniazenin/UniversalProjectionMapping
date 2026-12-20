@@ -1,0 +1,7 @@
+.godot/
+bin/*.dll
+bin/*.so
+bin/*.dylib
+bin/*.pdb
+bin/*.lib
+bin/*.exp

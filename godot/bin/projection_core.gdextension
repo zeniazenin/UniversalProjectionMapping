@@ -1,0 +1,14 @@
+[configuration]
+
+entry_symbol = "projection_core_init"
+compatibility_minimum = "4.5"
+reloadable = false
+
+[libraries]
+
+windows.debug.x86_64 = "res://bin/libprojection_core.dll"
+windows.release.x86_64 = "res://bin/libprojection_core.dll"
+linux.debug.x86_64 = "res://bin/libprojection_core.so"
+linux.release.x86_64 = "res://bin/libprojection_core.so"
+android.debug.arm64 = "res://bin/libprojection_core.android.so"
+android.release.arm64 = "res://bin/libprojection_core.android.so"

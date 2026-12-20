@@ -1,0 +1,290 @@
+#include "projection_core.h"
+
+#include "pm/placement.hpp"
+
+#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/array.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include <opencv2/imgproc.hpp>
+
+#include <opencv2/imgproc.hpp>
+
+#include <chrono>
+#include <cstring>
+
+namespace godot {
+namespace {
+
+// cv::Mat (8-bit gray, BGR or BGRA) -> Godot RGB8 image.
+Ref<Image> matToImage(const cv::Mat& mat) {
+    if (mat.empty()) return Ref<Image>();
+    cv::Mat rgb;
+    switch (mat.channels()) {
+        case 1: cv::cvtColor(mat, rgb, cv::COLOR_GRAY2RGB); break;
+        case 3: cv::cvtColor(mat, rgb, cv::COLOR_BGR2RGB); break;
+        case 4: cv::cvtColor(mat, rgb, cv::COLOR_BGRA2RGB); break;
+        default: return Ref<Image>();
+    }
+    PackedByteArray bytes;
+    bytes.resize(int64_t(rgb.total() * 3));
+    if (rgb.isContinuous()) {
+        std::memcpy(bytes.ptrw(), rgb.data, rgb.total() * 3);
+    } else {
+        for (int y = 0; y < rgb.rows; ++y)
+            std::memcpy(bytes.ptrw() + size_t(y) * rgb.cols * 3, rgb.ptr(y), size_t(rgb.cols) * 3);
+    }
+    return Image::create_from_data(rgb.cols, rgb.rows, false, Image::FORMAT_RGB8, bytes);
+}
+
+// Godot image -> cv::Mat (BGR, 8-bit). Copies.
+cv::Mat imageToMat(const Ref<Image>& image) {
+    if (image.is_null() || image->is_empty()) return cv::Mat();
+    Ref<Image> img = image->duplicate();
+    if (img->is_compressed()) img->decompress();
+    img->convert(Image::FORMAT_RGB8);
+    PackedByteArray data = img->get_data();
+    cv::Mat rgb(img->get_height(), img->get_width(), CV_8UC3, const_cast<uint8_t*>(data.ptr()));
+    cv::Mat bgr;
+    cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);  // copies out of the Godot buffer
+    return bgr;
+}
+
+std::string toStd(const String& s) { return std::string(s.utf8().get_data()); }
+
+std::string globalizePath(const String& path) {
+    return toStd(ProjectSettings::get_singleton()->globalize_path(path));
+}
+
+const char* hintName(pm::HintKind k) {
+    switch (k) {
+        case pm::HintKind::NotFound: return "not_found";
+        case pm::HintKind::TurnLeft: return "turn_left";
+        case pm::HintKind::TurnRight: return "turn_right";
+        case pm::HintKind::TiltUp: return "tilt_up";
+        case pm::HintKind::TiltDown: return "tilt_down";
+        case pm::HintKind::MoveBack: return "move_back";
+        case pm::HintKind::MoveCloser: return "move_closer";
+        case pm::HintKind::Focus: return "focus";
+        case pm::HintKind::TooBright: return "too_bright";
+        case pm::HintKind::TooDark: return "too_dark";
+        case pm::HintKind::Good: return "good";
+    }
+    return "unknown";
+}
+
+}  // namespace
+
+ProjectionCore::ProjectionCore() = default;
+ProjectionCore::~ProjectionCore() { camera_.close(); }
+
+namespace {
+uint64_t simFrameClock() {
+    using namespace std::chrono;
+    return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count() / 33);
+}
+}  // namespace
+
+bool ProjectionCore::open_camera(const String& source, int width, int height) {
+    camera_.close();
+    sim_ = (source == "sim");
+    if (sim_) return true;
+    return camera_.open(toStd(source), width, height);
+}
+
+void ProjectionCore::close_camera() {
+    camera_.close();
+    sim_ = false;
+}
+bool ProjectionCore::is_camera_open() const { return sim_ || camera_.isOpen(); }
+String ProjectionCore::camera_error() const { return String::utf8(camera_.lastError().c_str()); }
+int ProjectionCore::get_frame_id() const { return int(sim_ ? simFrameClock() : camera_.frameCount()); }
+
+bool ProjectionCore::latestFrame(cv::Mat& out, uint64_t* id) const {
+    if (!sim_) return camera_.latest(out, id);
+    const cv::Size cam(1280, 720);
+    cv::Mat projected = simProjected_.empty() ? cv::Mat(720, 1280, CV_8UC1, cv::Scalar(0)) : simProjected_;
+    const float w = float(projected.cols), h = float(projected.rows);
+    const std::vector<cv::Point2f> src = {{0, 0}, {w, 0}, {w, h}, {0, h}};
+    const std::vector<cv::Point2f> dst = {{150, 95}, {1150, 70}, {1185, 650}, {105, 620}};
+    cv::Mat warped, f;
+    cv::warpPerspective(projected, warped, cv::getPerspectiveTransform(src, dst), cam, cv::INTER_AREA);
+    warped.convertTo(f, CV_32F, 200.0 / 255.0, 18.0);
+    cv::GaussianBlur(f, f, cv::Size(0, 0), 0.8);
+    cv::Mat noise(cam, CV_32F);
+    simRng_.fill(noise, cv::RNG::NORMAL, 0, 3);
+    f += noise;
+    cv::Mat gray;
+    f.convertTo(gray, CV_8U);
+    cv::cvtColor(gray, out, cv::COLOR_GRAY2BGR);
+    if (id) *id = simFrameClock();
+    return true;
+}
+
+void ProjectionCore::sim_set_projected(const Ref<Image>& image) {
+    cv::Mat bgr = imageToMat(image);
+    if (bgr.empty()) {
+        simProjected_.release();
+        return;
+    }
+    cv::cvtColor(bgr, simProjected_, cv::COLOR_BGR2GRAY);
+}
+
+Ref<Image> ProjectionCore::get_camera_frame() const {
+    cv::Mat f;
+    if (!latestFrame(f)) return Ref<Image>();
+    return matToImage(f);
+}
+
+bool ProjectionCore::set_auto_exposure(bool enabled) { return sim_ || camera_.setAutoExposure(enabled); }
+
+Ref<Image> ProjectionCore::placement_pattern(int w, int h) const {
+    return matToImage(pm::placementPattern(cv::Size(w, h)));
+}
+
+void ProjectionCore::capture_ambient() {
+    cv::Mat f;
+    if (latestFrame(f)) ambient_ = f;
+}
+
+Dictionary ProjectionCore::analyze_placement() {
+    Dictionary out;
+    cv::Mat f;
+    if (!latestFrame(f)) {
+        out["found"] = false;
+        out["ready"] = false;
+        Array hints;
+        Dictionary h;
+        h["kind"] = "no_camera";
+        h["text"] = "Waiting for the camera";
+        hints.push_back(h);
+        out["hints"] = hints;
+        return out;
+    }
+    const pm::PlacementReport r = pm::analyzePlacement(f, ambient_);
+    out["found"] = r.found;
+    out["ready"] = r.ready;
+    out["area_share"] = r.areaShare;
+    out["sharpness"] = r.sharpness;
+    out["brightness"] = r.brightness;
+    Array corners;
+    for (const auto& c : r.corners) corners.push_back(Vector2(c.x, c.y));
+    out["corners"] = corners;
+    out["camera_size"] = Vector2(f.cols, f.rows);
+    Array hints;
+    for (const auto& hint : r.hints) {
+        Dictionary h;
+        h["kind"] = hintName(hint.kind);
+        h["text"] = String::utf8(hint.text.c_str());
+        hints.push_back(h);
+    }
+    out["hints"] = hints;
+    return out;
+}
+
+void ProjectionCore::calibration_begin(int w, int h) {
+    gray_ = std::make_unique<pm::GrayCode>(w, h);
+    captures_.clear();
+}
+
+int ProjectionCore::calibration_pattern_count() const { return gray_ ? gray_->patternCount() : 0; }
+
+Ref<Image> ProjectionCore::calibration_pattern(int index) const {
+    if (!gray_ || index < 0 || index >= gray_->patternCount()) return Ref<Image>();
+    return matToImage(gray_->pattern(index));
+}
+
+bool ProjectionCore::calibration_capture(int min_frame_id) {
+    cv::Mat f;
+    uint64_t id = 0;
+    if (!latestFrame(f, &id) || id < uint64_t(min_frame_id)) return false;
+    cv::Mat g;
+    cv::cvtColor(f, g, cv::COLOR_BGR2GRAY);
+    captures_.push_back(g);
+    return true;
+}
+
+int ProjectionCore::calibration_captured_count() const { return int(captures_.size()); }
+
+Dictionary ProjectionCore::calibration_solve() {
+    Dictionary out;
+    out["ok"] = false;
+    if (!gray_ || int(captures_.size()) != gray_->patternCount()) {
+        out["error"] = "Not all calibration patterns were captured";
+        return out;
+    }
+    const pm::DecodeResult d = gray_->decode(captures_);
+    out["decoded_share"] = d.validFraction;
+    pm::Calibration cal;
+    if (!cal.build(d, cv::Size(gray_->projectorWidth(), gray_->projectorHeight()))) {
+        out["error"] = "Too few camera pixels decoded. Check that the camera sees the projection and the room is dark enough.";
+        return out;
+    }
+    calibration_ = std::move(cal);
+    captures_.clear();
+    out["ok"] = true;
+    out["rms_error"] = calibration_.rmsError();
+    out["coverage"] = calibration_.coverage();
+    return out;
+}
+
+bool ProjectionCore::has_calibration() const { return calibration_.isValid(); }
+
+Dictionary ProjectionCore::calibration_info() const {
+    Dictionary out;
+    out["valid"] = calibration_.isValid();
+    if (!calibration_.isValid()) return out;
+    out["projector_size"] = Vector2(calibration_.projectorSize().width, calibration_.projectorSize().height);
+    out["camera_size"] = Vector2(calibration_.cameraSize().width, calibration_.cameraSize().height);
+    out["rms_error"] = calibration_.rmsError();
+    out["coverage"] = calibration_.coverage();
+    return out;
+}
+
+bool ProjectionCore::save_calibration(const String& path) const { return calibration_.save(globalizePath(path)); }
+bool ProjectionCore::load_calibration(const String& path) { return calibration_.load(globalizePath(path)); }
+
+Ref<Image> ProjectionCore::calibration_coverage_image() const { return matToImage(calibration_.coverageImage()); }
+
+Ref<Image> ProjectionCore::warp_camera_image_to_projector(const Ref<Image>& camera_image) const {
+    return matToImage(calibration_.warpCameraToProjector(imageToMat(camera_image)));
+}
+
+Vector2 ProjectionCore::camera_to_projector(const Vector2& p) const {
+    const cv::Point2f q = calibration_.cameraToProjector({p.x, p.y});
+    return Vector2(q.x, q.y);
+}
+
+void ProjectionCore::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("open_camera", "source", "width", "height"), &ProjectionCore::open_camera, DEFVAL(0), DEFVAL(0));
+    ClassDB::bind_method(D_METHOD("close_camera"), &ProjectionCore::close_camera);
+    ClassDB::bind_method(D_METHOD("is_camera_open"), &ProjectionCore::is_camera_open);
+    ClassDB::bind_method(D_METHOD("camera_error"), &ProjectionCore::camera_error);
+    ClassDB::bind_method(D_METHOD("get_frame_id"), &ProjectionCore::get_frame_id);
+    ClassDB::bind_method(D_METHOD("get_camera_frame"), &ProjectionCore::get_camera_frame);
+    ClassDB::bind_method(D_METHOD("set_auto_exposure", "enabled"), &ProjectionCore::set_auto_exposure);
+    ClassDB::bind_method(D_METHOD("sim_set_projected", "image"), &ProjectionCore::sim_set_projected);
+
+    ClassDB::bind_method(D_METHOD("placement_pattern", "projector_width", "projector_height"), &ProjectionCore::placement_pattern);
+    ClassDB::bind_method(D_METHOD("capture_ambient"), &ProjectionCore::capture_ambient);
+    ClassDB::bind_method(D_METHOD("analyze_placement"), &ProjectionCore::analyze_placement);
+
+    ClassDB::bind_method(D_METHOD("calibration_begin", "projector_width", "projector_height"), &ProjectionCore::calibration_begin);
+    ClassDB::bind_method(D_METHOD("calibration_pattern_count"), &ProjectionCore::calibration_pattern_count);
+    ClassDB::bind_method(D_METHOD("calibration_pattern", "index"), &ProjectionCore::calibration_pattern);
+    ClassDB::bind_method(D_METHOD("calibration_capture", "min_frame_id"), &ProjectionCore::calibration_capture);
+    ClassDB::bind_method(D_METHOD("calibration_captured_count"), &ProjectionCore::calibration_captured_count);
+    ClassDB::bind_method(D_METHOD("calibration_solve"), &ProjectionCore::calibration_solve);
+
+    ClassDB::bind_method(D_METHOD("has_calibration"), &ProjectionCore::has_calibration);
+    ClassDB::bind_method(D_METHOD("calibration_info"), &ProjectionCore::calibration_info);
+    ClassDB::bind_method(D_METHOD("save_calibration", "path"), &ProjectionCore::save_calibration);
+    ClassDB::bind_method(D_METHOD("load_calibration", "path"), &ProjectionCore::load_calibration);
+    ClassDB::bind_method(D_METHOD("calibration_coverage_image"), &ProjectionCore::calibration_coverage_image);
+    ClassDB::bind_method(D_METHOD("warp_camera_image_to_projector", "camera_image"), &ProjectionCore::warp_camera_image_to_projector);
+    ClassDB::bind_method(D_METHOD("camera_to_projector", "camera_point"), &ProjectionCore::camera_to_projector);
+}
+
+}  // namespace godot
