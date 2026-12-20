@@ -1,9 +1,12 @@
 // Synthetic tests: a virtual projector and camera related by a known perspective warp.
 #include "pm/calibration.hpp"
+#include "pm/camera.hpp"
 #include "pm/graycode.hpp"
+#include "pm/outline.hpp"
 #include "pm/placement.hpp"
 
 #include <opencv2/calib3d.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
@@ -216,6 +219,97 @@ static void testPlacement() {
     CHECK(hasHint(r, pm::HintKind::NotFound), "expected NotFound, got '%s'", r.hints[0].text.c_str());
 }
 
+static void testOutlines() {
+    const cv::Size image(1280, 720);
+    const cv::Rect box(300, 200, 400, 300);
+
+    // A box-sized mask at lower resolution, as a model returns it: an ellipse plus a stray speck.
+    cv::Mat mask(150, 200, CV_8U, cv::Scalar(0));
+    cv::ellipse(mask, {100, 75}, {80, 55}, 0, 0, 360, 255, -1);
+    cv::circle(mask, {5, 5}, 2, 255, -1);
+    const pm::Outline o = pm::maskToOutline(mask, box, image);
+    const pm::Outline truth = [] {
+        pm::Outline t;
+        for (int i = 0; i < 360; i += 2)
+            t.emplace_back(float(500 + 160 * std::cos(i * CV_PI / 180)), float(350 + 110 * std::sin(i * CV_PI / 180)));
+        return t;
+    }();
+    const double iou = pm::outlineOverlap(o, truth, image);
+    std::printf("  ellipse mask: %d points, overlap with truth %.3f\n", int(o.size()), iou);
+    CHECK(o.size() >= 8 && o.size() < 80, "points %d", int(o.size()));
+    CHECK(iou > 0.96, "overlap %.3f", iou);
+
+    // A mask the size of the image ignores the box.
+    cv::Mat full(image, CV_8U, cv::Scalar(0));
+    cv::rectangle(full, box, 255, -1);
+    const pm::Outline r = pm::maskToOutline(full, cv::Rect(0, 0, 10, 10), image);
+    CHECK(r.size() == 4 && cv::boundingRect(r).tl() == box.tl(), "rectangle has %d points", int(r.size()));
+
+    // A box hanging off the image is clipped, not shifted.
+    const pm::Outline clipped = pm::maskToOutline(cv::Mat(50, 50, CV_8U, cv::Scalar(255)), {-100, 600, 300, 300}, image);
+    CHECK(!clipped.empty() && cv::boundingRect(clipped) == cv::Rect(0, 600, 200, 120), "clipped outline is wrong");
+
+    // Nothing useful in, nothing out.
+    CHECK(pm::maskToOutline(cv::Mat(50, 50, CV_8U, cv::Scalar(0)), box, image).empty(), "empty mask");
+    CHECK(pm::maskToOutline(cv::Mat(50, 50, CV_8U, cv::Scalar(255)), {10, 10, 5, 5}, image).empty(), "tiny mask");
+    CHECK(pm::maskToOutline(cv::Mat(), box, image).empty(), "missing mask");
+    CHECK(pm::polygonToOutline({{1, 1}, {50, 50}}, image).empty(), "two-point polygon");
+
+    const pm::Outline poly = pm::polygonToOutline({{100, 100}, {400, 100}, {400, 300}, {100, 300}}, image);
+    CHECK(poly.size() == 4, "polygon has %d points", int(poly.size()));
+
+    // Without calibration the image is stretched over the projector.
+    const pm::Outline stretched = pm::outlineToProjector(poly, image, pm::Calibration(), {1920, 1080});
+    CHECK(stretched.size() == 4 && cv::boundingRect(stretched).tl() == cv::Point(150, 150), "stretch is wrong");
+
+    // With calibration it lands where the projector would have to draw it.
+    Scene s = makeScene({1920, 1080}, image, {{150, 95}, {1150, 70}, {1185, 650}, {105, 620}});
+    pm::GrayCode gc(1920, 1080);
+    std::vector<cv::Mat> caps;
+    for (int i = 0; i < gc.patternCount(); ++i) caps.push_back(s.capture(gc.pattern(i)));
+    pm::Calibration cal;
+    CHECK(cal.build(gc.decode(caps), {1920, 1080}), "build failed");
+    pm::Outline expected;
+    cv::perspectiveTransform(truth, expected, s.Hpc.inv());
+    const double mapped = pm::outlineOverlap(pm::outlineToProjector(o, image, cal, {1920, 1080}), expected, {1920, 1080});
+    // The same outline found in a half-size photo maps to the same place.
+    pm::Outline half;
+    for (const auto& p : o) half.push_back(p * 0.5f);
+    const double mappedHalf =
+        pm::outlineOverlap(pm::outlineToProjector(half, {640, 360}, cal, {1920, 1080}), expected, {1920, 1080});
+    std::printf("  mapped to projector: overlap %.3f, from half-size image %.3f\n", mapped, mappedHalf);
+    CHECK(mapped > 0.95, "mapped overlap %.3f", mapped);
+    CHECK(mappedHalf > 0.95, "mapped overlap (half) %.3f", mappedHalf);
+
+    const cv::Mat drawn = pm::renderOutlines({poly}, {cv::Scalar(0, 0, 255)}, image, 3);
+    CHECK(drawn.at<cv::Vec3b>(100, 250)[2] > 200, "outline not drawn");
+    CHECK(drawn.at<cv::Vec3b>(200, 250)[2] > 20 && drawn.at<cv::Vec3b>(200, 250)[2] < 100, "fill not faint");
+    CHECK(drawn.at<cv::Vec3b>(500, 900) == cv::Vec3b(0, 0, 0), "background not black");
+}
+
+static void testStillCamera() {
+    const std::string path = "pm_test_still.PNG";
+    cv::Mat img(48, 64, CV_8UC3, cv::Scalar(10, 120, 240));
+    std::vector<uchar> png;
+    cv::imencode(".png", img, png);
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    CHECK(f != nullptr, "could not write the test image");
+    if (!f) return;
+    std::fwrite(png.data(), 1, png.size(), f);
+    std::fclose(f);
+
+    pm::Camera cam;
+    cv::Mat got;
+    uint64_t id = 0;
+    CHECK(cam.open(path), "open still: %s", cam.lastError().c_str());
+    CHECK(cam.isOpen() && cam.latest(got, &id) && id > 0, "no frame from still");
+    CHECK(got.size() == img.size() && cv::norm(got, img, cv::NORM_INF) == 0, "still differs");
+    CHECK(!cam.open("pm_no_such_file.jpg"), "missing file should fail");
+    CHECK(!cam.lastError().empty() && !cam.isOpen(), "missing file should report an error");
+    CHECK(!cam.latest(got), "old frame survived a failed open");
+    std::remove(path.c_str());
+}
+
 int main() {
     std::printf("Gray code identity\n");
     testGrayIdentity();
@@ -225,6 +319,10 @@ int main() {
     testSimulatedCalibration({1920, 1080}, {1280, 720});
     std::printf("Placement guidance\n");
     testPlacement();
+    std::printf("Object outlines\n");
+    testOutlines();
+    std::printf("Still image as camera\n");
+    testStillCamera();
     std::printf(failures ? "\n%d FAILURE(S)\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }

@@ -1,14 +1,40 @@
 #include "pm/camera.hpp"
 
+#include <opencv2/imgcodecs.hpp>
+
+#include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <vector>
 
 namespace pm {
+namespace {
+
+bool isStillPath(const std::string& source) {
+    if (source.find("://") != std::string::npos) return false;  // a network camera's snapshot URL
+    std::string s = source;
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    for (const std::string ext : {".jpg", ".jpeg", ".png"})
+        if (s.size() > ext.size() && s.compare(s.size() - ext.size(), ext.size(), ext) == 0) return true;
+    return false;
+}
+
+}  // namespace
 
 Camera::~Camera() { close(); }
 
 bool Camera::open(const std::string& source, int width, int height) {
     close();
+    {
+        // Don't let a previous source's last frame or error show up as this one's.
+        std::lock_guard<std::mutex> lock(mutex_);
+        frame_.release();
+        error_.clear();
+    }
+    if (isStillPath(source)) return openStill(source);
     bool isIndex = !source.empty();
     for (char c : source) isIndex = isIndex && std::isdigit(static_cast<unsigned char>(c));
 
@@ -35,6 +61,24 @@ bool Camera::open(const std::string& source, int width, int height) {
 
     running_ = true;
     thread_ = std::thread(&Camera::loop, this);
+    return true;
+}
+
+bool Camera::openStill(const std::string& path) {
+    // Read through std::filesystem so paths with non-ASCII characters work on Windows, where
+    // cv::imread expects the system code page.
+    cv::Mat img;
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+    const std::vector<uchar> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (!bytes.empty()) img = cv::imdecode(bytes, cv::IMREAD_COLOR);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (img.empty()) {
+        error_ = "Could not read the image file: " + path;
+        return false;
+    }
+    frame_ = img;
+    ++frameId_;
+    running_ = true;  // no capture thread; latest() keeps returning this frame
     return true;
 }
 

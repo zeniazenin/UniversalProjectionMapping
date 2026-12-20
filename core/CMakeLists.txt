@@ -12,6 +12,7 @@ add_library(pm_core STATIC
     src/calibration.cpp
     src/placement.cpp
     src/camera.cpp
+    src/outline.cpp
 )
 target_include_directories(pm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(pm_core PUBLIC ${OpenCV_LIBS})

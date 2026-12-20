@@ -29,6 +29,7 @@ jobs:
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --import || true
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/e2e_sim.gd
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/ui_sim.gd
+          ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/scan_test.gd
 
   windows:
     runs-on: windows-2022

@@ -10,8 +10,6 @@
 
 #include <opencv2/imgproc.hpp>
 
-#include <opencv2/imgproc.hpp>
-
 #include <chrono>
 #include <cstring>
 
@@ -51,6 +49,21 @@ cv::Mat imageToMat(const Ref<Image>& image) {
     cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);  // copies out of the Godot buffer
     return bgr;
 }
+
+pm::Outline toOutline(const PackedVector2Array& pts) {
+    pm::Outline out;
+    out.reserve(size_t(pts.size()));
+    for (int64_t i = 0; i < pts.size(); ++i) out.emplace_back(float(pts[i].x), float(pts[i].y));
+    return out;
+}
+
+PackedVector2Array fromOutline(const pm::Outline& outline) {
+    PackedVector2Array out;
+    for (const auto& p : outline) out.push_back(Vector2(p.x, p.y));
+    return out;
+}
+
+cv::Size toSize(const Vector2i& v) { return cv::Size(v.x, v.y); }
 
 std::string toStd(const String& s) { return std::string(s.utf8().get_data()); }
 
@@ -257,6 +270,53 @@ Vector2 ProjectionCore::camera_to_projector(const Vector2& p) const {
     return Vector2(q.x, q.y);
 }
 
+PackedVector2Array ProjectionCore::mask_to_outline(const Ref<Image>& mask, const Rect2i& box,
+                                                   const Vector2i& image_size) const {
+    if (mask.is_null() || mask->is_empty()) return PackedVector2Array();
+    Ref<Image> img = mask->duplicate();
+    if (img->is_compressed()) img->decompress();
+    cv::Mat gray;
+    if (img->detect_alpha() != Image::ALPHA_NONE) {
+        img->convert(Image::FORMAT_RGBA8);
+        const PackedByteArray data = img->get_data();
+        const cv::Mat rgba(img->get_height(), img->get_width(), CV_8UC4, const_cast<uint8_t*>(data.ptr()));
+        cv::extractChannel(rgba, gray, 3);
+    } else {
+        cv::cvtColor(imageToMat(img), gray, cv::COLOR_BGR2GRAY);
+    }
+    return fromOutline(pm::maskToOutline(
+        gray, cv::Rect(box.position.x, box.position.y, box.size.x, box.size.y), toSize(image_size)));
+}
+
+PackedVector2Array ProjectionCore::polygon_to_outline(const PackedVector2Array& polygon,
+                                                      const Vector2i& image_size) const {
+    return fromOutline(pm::polygonToOutline(toOutline(polygon), toSize(image_size)));
+}
+
+PackedVector2Array ProjectionCore::outline_to_projector(const PackedVector2Array& outline, const Vector2i& image_size,
+                                                        const Vector2i& projector_size) const {
+    return fromOutline(
+        pm::outlineToProjector(toOutline(outline), toSize(image_size), calibration_, toSize(projector_size)));
+}
+
+double ProjectionCore::outline_overlap(const PackedVector2Array& a, const PackedVector2Array& b,
+                                       const Vector2i& image_size) const {
+    return pm::outlineOverlap(toOutline(a), toOutline(b), toSize(image_size));
+}
+
+Ref<Image> ProjectionCore::render_outlines(const Array& outlines, const PackedColorArray& colors, const Vector2i& size,
+                                           int thickness) const {
+    if (size.x < 1 || size.y < 1) return Ref<Image>();
+    std::vector<pm::Outline> shapes;
+    std::vector<cv::Scalar> bgr;
+    for (int64_t i = 0; i < outlines.size(); ++i) {
+        shapes.push_back(toOutline(outlines[i]));
+        const Color c = i < colors.size() ? colors[i] : Color(1, 1, 1);
+        bgr.emplace_back(c.b * 255.0, c.g * 255.0, c.r * 255.0);
+    }
+    return matToImage(pm::renderOutlines(shapes, bgr, toSize(size), thickness));
+}
+
 void ProjectionCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("open_camera", "source", "width", "height"), &ProjectionCore::open_camera, DEFVAL(0), DEFVAL(0));
     ClassDB::bind_method(D_METHOD("close_camera"), &ProjectionCore::close_camera);
@@ -285,6 +345,12 @@ void ProjectionCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("calibration_coverage_image"), &ProjectionCore::calibration_coverage_image);
     ClassDB::bind_method(D_METHOD("warp_camera_image_to_projector", "camera_image"), &ProjectionCore::warp_camera_image_to_projector);
     ClassDB::bind_method(D_METHOD("camera_to_projector", "camera_point"), &ProjectionCore::camera_to_projector);
+
+    ClassDB::bind_method(D_METHOD("mask_to_outline", "mask", "box", "image_size"), &ProjectionCore::mask_to_outline);
+    ClassDB::bind_method(D_METHOD("polygon_to_outline", "polygon", "image_size"), &ProjectionCore::polygon_to_outline);
+    ClassDB::bind_method(D_METHOD("outline_to_projector", "outline", "image_size", "projector_size"), &ProjectionCore::outline_to_projector);
+    ClassDB::bind_method(D_METHOD("outline_overlap", "a", "b", "image_size"), &ProjectionCore::outline_overlap);
+    ClassDB::bind_method(D_METHOD("render_outlines", "outlines", "colors", "size", "thickness"), &ProjectionCore::render_outlines);
 }
 
 }  // namespace godot

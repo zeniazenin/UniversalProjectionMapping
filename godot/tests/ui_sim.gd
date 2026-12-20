@@ -7,6 +7,9 @@ var main: Node
 
 func _init() -> void:
 	main = load("res://main.tscn").instantiate()
+	main.calibration_path = "user://test_calibration.pmcal"
+	main.settings_path = "user://test_settings.cfg"
+	main.scene_path = "user://test_scene.json"
 	root.add_child(main)
 	_run.call_deferred()
 
@@ -37,7 +40,34 @@ func _run() -> void:
 	print("result step reached=%s after %.1fs, status='%s'" % [main.step == 3, t, main.status_label.text])
 	var info: Dictionary = main.core.calibration_info()
 	print("calibration info %s" % info)
-	_finish(main.step == 3 and info.valid and info.rms_error < 1.5)
+	var ok: bool = main.step == 3 and info.valid and info.rms_error < 1.5
+	_finish(ok and await _scan())
+
+
+## Scan with the fresh calibration: an object seen at the projection's corners in the camera
+## (known for the simulated camera) has to come out at the projector's corners.
+func _scan() -> bool:
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(main.scene_path))
+	var quad := [[150, 95], [1150, 70], [1185, 650], [105, 620]].map(
+		func(p): return [p[0] * 1000.0 / 1280.0, p[1] * 1000.0 / 720.0])
+	var answer := JSON.stringify([{"box_2d": [97, 82, 903, 926], "mask": quad, "label": "Wall"}])
+	main.scanner.transport = func(_r: Dictionary) -> Dictionary:
+		return {"result": 0, "code": 200, "body": JSON.stringify({"steps": [
+			{"type": "model_output", "content": [{"type": "text", "text": answer}]}]}).to_utf8_buffer()}
+	main._start_scan_step(true)
+	await main._on_capture_still()
+	await main._on_detect()
+	print("scan: step=%d objects=%d status='%s'" % [main.step, main.scene.objects.size(), main.status_label.text])
+	if main.step != 4 or main.scene.objects.size() != 1:
+		return false
+	var worst := 0.0
+	for corner in [Vector2(0, 0), Vector2(1920, 0), Vector2(1920, 1080), Vector2(0, 1080)]:
+		var nearest := INF
+		for p: Vector2 in main.scene.objects[0].projector:
+			nearest = minf(nearest, p.distance_to(corner))
+		worst = maxf(worst, nearest)
+	print("wall corners are within %.1f projector px" % worst)
+	return worst < 8.0
 
 
 func _finish(ok: bool) -> void:

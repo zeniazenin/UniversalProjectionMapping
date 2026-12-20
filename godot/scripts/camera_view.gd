@@ -1,10 +1,11 @@
-## Live camera preview with an overlay of the detected projection outline.
+## Live camera preview with an overlay of the detected projection outline and scene objects.
 class_name CameraView
 extends Control
 
 var corners: Array = []          # Vector2 camera pixels, TL TR BR BL
 var outline_color := Color(0.3, 0.9, 0.4)
 var placeholder := "No camera"
+var objects: Array[Dictionary] = []  # see SceneObjects; drawn from their "camera" outlines
 var _texture: ImageTexture
 var _image_size := Vector2.ZERO
 
@@ -28,6 +29,11 @@ func set_frame(image: Image) -> void:
 func set_corners(points: Array, color: Color) -> void:
 	corners = points
 	outline_color = color
+	queue_redraw()
+
+
+func set_objects(list: Array[Dictionary]) -> void:
+	objects = list
 	queue_redraw()
 
 
@@ -58,3 +64,24 @@ func _draw() -> void:
 		draw_polyline(pts, outline_color, 3.0, true)
 		for p in pts.slice(0, 4):
 			draw_circle(p, 6.0, outline_color)
+	for o in objects:
+		if o.visible and o.camera.size() >= 3:
+			_draw_object(o, r)
+
+
+func _draw_object(o: Dictionary, r: Rect2) -> void:
+	var s := r.size.x / _image_size.x
+	var pts := PackedVector2Array()
+	var top: Vector2 = o.camera[0]
+	for p: Vector2 in o.camera:
+		pts.append(r.position + p * s)
+		if p.y < top.y:
+			top = p
+	pts.append(pts[0])
+	draw_polyline(pts, o.color, 2.5, true)
+	var font := get_theme_default_font()
+	var text_size := font.get_string_size(o.label, HORIZONTAL_ALIGNMENT_LEFT, -1, 15)
+	var at := r.position + top * s + Vector2(-text_size.x / 2.0, -8)
+	at = at.clamp(r.position + Vector2(6, text_size.y), (r.end - Vector2(text_size.x + 6, 6)).max(r.position + Vector2(6, text_size.y)))
+	draw_rect(Rect2(at - Vector2(5, font.get_ascent(15) + 2), text_size + Vector2(10, 4)), Color(0, 0, 0, 0.7))
+	draw_string(font, at, o.label, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, o.color)

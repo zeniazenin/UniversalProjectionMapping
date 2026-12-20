@@ -8,9 +8,9 @@ Design doc: see the project's "Projection mapping app: MVP design" document.
 
 ## Status
 
-**Milestone 1 (this code): automatic calibration.**
+**Milestone 1: automatic calibration.**
 
-- Connect a camera (USB index, `rtsp://` / `http://` stream, or `sim` for a simulated camera).
+- Connect a camera (USB index, `rtsp://` / `http://` stream, a `.jpg` / `.png` still, or `sim` for a simulated camera).
 - Pick the projector's screen; the app opens a fullscreen output window there.
 - Camera placement guidance: the projector shows a white grid, the app finds it in the camera
   view and tells you to turn, tilt, move back or closer, fix focus or exposure.
@@ -18,15 +18,42 @@ Design doc: see the project's "Projection mapping app: MVP design" document.
 - The result (alignment error, measured coverage) is shown, saved, and reloaded on startup.
 - Press **B** at any time to black out the projector. **Esc** cancels a running calibration.
 
-Next: M2 scene scan with Nano Banana 3, M3 effects library.
+**Milestone 2: scene scan.**
+
+- Take a still and let Gemini find the objects in it: names and outlines, drawn over the still
+  and on the projector.
+- Rename, hide or delete objects. They are saved and come back on the next start.
+- **Refine** asks Nano Banana 3 for a cutout of one object and uses it as a more exact outline.
+- **Scan without calibrating** on the first screen tries this with a webcam or a photo. Outlines
+  are then stretched over the projector rather than aligned to the real objects.
+
+Next: M3 effects library.
+
+## Settings (`.env`)
+
+Copy `.env.example` to `.env` in the repo root (beside this README), or beside the exported app,
+and fill it in. Git ignores `.env`; never commit it.
+
+| Setting | What |
+| --- | --- |
+| `GEMINI_API_KEY` | Needed for scene scan. Get one at <https://aistudio.google.com/apikey>. |
+| `GEMINI_VISION_MODEL` | Finds the objects. Default `gemini-helium`. |
+| `GEMINI_IMAGE_MODEL` | Refines outlines. Default `gemini-nano-banana-3` (paid tier only). |
+| `CAMERA_SOURCE` | Camera selected at startup. |
+| `PROJECTOR_SCREEN` | Projector screen selected at startup, 1 = first screen. |
+
+Blank settings fall back to environment variables of the same name, then to the default.
+
+The still is sent to Google only when you press **Detect objects** or **Refine**. Requests ask
+Google not to store it (`store: false`).
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `core/` | C++17 vision library on OpenCV, no Godot dependency. Camera capture, Gray code, calibration map, placement analysis. Unit tests with a simulated projector and camera. |
+| `core/` | C++17 vision library on OpenCV, no Godot dependency. Camera capture, Gray code, calibration map, placement analysis. Object outlines. Unit tests with a simulated projector and camera. |
 | `gdextension/` | `ProjectionCore` Godot class wrapping the core. |
-| `godot/` | Godot 4.5 app: setup wizard, camera preview, projector output window. |
+| `godot/` | Godot 4.5 app: setup wizard, camera preview, scene scan, projector output window. |
 | `.github/workflows/build.yml` | CI: Linux tests and end-to-end run, Windows build packaged as an artifact. |
 
 ## Run on Windows
@@ -40,7 +67,9 @@ Import in the project manager). Press F5 to run.
 
 1. Install Visual Studio 2022 (Desktop C++), CMake 3.20+, and Git.
 2. Install OpenCV: `choco install opencv` (or download the Windows release from opencv.org and
-   extract it to `C:\tools\opencv`).
+   extract it to `C:\tools\opencv`). Without admin rights, extract it anywhere and use that
+   folder in the commands below: `opencv-4.13.0-windows.exe -oC:\my\tools -y` gives
+   `-DOpenCV_DIR=C:/my/tools/opencv/build`.
 3. Build:
    ```
    cmake -S gdextension -B build -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=C:/tools/opencv/build
@@ -60,7 +89,13 @@ perspective, ambient light and noise, so the whole wizard runs on one screen.
 ```
 cmake -S core -B build-core -DCMAKE_BUILD_TYPE=Release && cmake --build build-core -j
 ./build-core/pm_core_tests
-godot --headless --path godot --script res://tests/e2e_sim.gd   # after building the extension
+# after building the extension:
+godot --headless --path godot --import
+godot --headless --path godot --script res://tests/e2e_sim.gd
+godot --headless --path godot --script res://tests/ui_sim.gd
+godot --headless --path godot --script res://tests/scan_test.gd   # scene scan with canned answers
+# one real scan; needs a key, uses the network and may cost money:
+godot --headless --path godot --script res://tests/live_scan.gd -- photo.jpg --refine
 ```
 
 Simulated results (1080p projector, 720p camera): median decode error 0.8 projector px,

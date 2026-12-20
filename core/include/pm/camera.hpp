@@ -2,7 +2,8 @@
 //
 // Sources: "0", "1", ... for local (USB) cameras, or a URL such as
 // "rtsp://192.168.1.20:554/stream" or "http://192.168.1.20:8080/video" for Wi-Fi cameras
-// and phone webcam apps.
+// and phone webcam apps. A path ending in .jpg, .jpeg or .png is a still: it is loaded once and
+// served as the newest frame.
 #pragma once
 
 #include <opencv2/core.hpp>
@@ -40,6 +41,7 @@ public:
 
 private:
     void loop();
+    bool openStill(const std::string& path);
 
     cv::VideoCapture cap_;
     std::thread thread_;

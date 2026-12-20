@@ -4,12 +4,18 @@
 #include "pm/calibration.hpp"
 #include "pm/camera.hpp"
 #include "pm/graycode.hpp"
+#include "pm/outline.hpp"
 
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_color_array.hpp>
+#include <godot_cpp/variant/packed_vector2_array.hpp>
+#include <godot_cpp/variant/rect2i.hpp>
 #include <godot_cpp/variant/string.hpp>
 #include <godot_cpp/variant/vector2.hpp>
+#include <godot_cpp/variant/vector2i.hpp>
 
 #include <memory>
 #include <vector>
@@ -56,6 +62,16 @@ public:
     Ref<Image> calibration_coverage_image() const;
     Ref<Image> warp_camera_image_to_projector(const Ref<Image>& camera_image) const;
     Vector2 camera_to_projector(const Vector2& camera_point) const;
+
+    // Object outlines. Inputs and outputs are in camera image pixels unless the name says otherwise.
+    // A mask with transparency uses its alpha channel, any other mask its brightness.
+    PackedVector2Array mask_to_outline(const Ref<Image>& mask, const Rect2i& box, const Vector2i& image_size) const;
+    PackedVector2Array polygon_to_outline(const PackedVector2Array& polygon, const Vector2i& image_size) const;
+    PackedVector2Array outline_to_projector(const PackedVector2Array& outline, const Vector2i& image_size,
+                                            const Vector2i& projector_size) const;
+    double outline_overlap(const PackedVector2Array& a, const PackedVector2Array& b, const Vector2i& image_size) const;
+    Ref<Image> render_outlines(const Array& outlines, const PackedColorArray& colors, const Vector2i& size,
+                               int thickness) const;
 
 protected:
     static void _bind_methods();

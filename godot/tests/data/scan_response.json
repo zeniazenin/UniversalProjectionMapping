@@ -1,0 +1,25 @@
+{
+  "id": "canned",
+  "status": "completed",
+  "model": "gemini-helium",
+  "steps": [
+    {
+      "type": "thought",
+      "content": [
+        {
+          "type": "text",
+          "text": "[not the answer]"
+        }
+      ]
+    },
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "text",
+          "text": "```json\n{\"boxes\": [{\"box_2d\": [250, 125, 750, 500], \"mask\": [[125, 250], [500, 250], [500, 750], [125, 750]], \"label\": \"Wooden table\"}, {\"box_2d\": [100, 600, 500, 900], \"mask\": [[750, 100], [900, 300], [750, 500], [600, 300]], \"label\": \"Picture frame\"}, {\"box_2d\": [600, 600, 900, 800], \"mask\": [], \"label\": \"Cardboard box\"}, {\"box_2d\": [10, 20, 30], \"mask\": [], \"label\": \"broken entry\"}]}\n```"
+        }
+      ]
+    }
+  ]
+}
