@@ -7,7 +7,7 @@ reloadable = false
 [libraries]
 
 windows.debug.x86_64 = "res://bin/libprojection_core.dll"
-windows.release.x86_64 = "res://bin/libprojection_core.dll"
+windows.release.x86_64 = "res://bin/libprojection_core.release.dll"
 linux.debug.x86_64 = "res://bin/libprojection_core.so"
 linux.release.x86_64 = "res://bin/libprojection_core.so"
 android.debug.arm64 = "res://bin/libprojection_core.android.so"

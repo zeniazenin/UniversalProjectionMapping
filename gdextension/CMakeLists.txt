@@ -26,11 +26,17 @@ add_library(projection_core SHARED
 )
 target_link_libraries(projection_core PRIVATE pm_core godot::cpp)
 
-# Drop the library straight into the Godot project.
+# Drop the library straight into the Godot project. The editor and debug builds load the
+# template_debug library; exported release builds need one built with
+# -DGODOTCPP_TARGET=template_release (a debug one crashes the release engine on exit).
 set(PM_GODOT_BIN ${CMAKE_CURRENT_SOURCE_DIR}/../godot/bin)
+set(PM_LIB_NAME "projection_core")
+if(GODOTCPP_TARGET STREQUAL "template_release")
+    set(PM_LIB_NAME "projection_core.release")
+endif()
 set_target_properties(projection_core PROPERTIES
     PREFIX "lib"
-    OUTPUT_NAME "projection_core"
+    OUTPUT_NAME "${PM_LIB_NAME}"
     LIBRARY_OUTPUT_DIRECTORY ${PM_GODOT_BIN}
     RUNTIME_OUTPUT_DIRECTORY ${PM_GODOT_BIN}
     LIBRARY_OUTPUT_DIRECTORY_DEBUG ${PM_GODOT_BIN}

@@ -50,10 +50,49 @@ jobs:
           cmake -S gdextension -B build-ext -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=C:/tools/opencv/build
           cmake --build build-ext --config Release
           Copy-Item C:\tools\opencv\build\x64\vc16\bin\opencv_videoio_ffmpeg*.dll godot\bin\
-      - name: Package
+      - name: Build extension for release exports
+        shell: pwsh
+        run: |
+          cmake -S gdextension -B build-ext-release -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=C:/tools/opencv/build -DGODOTCPP_TARGET=template_release
+          cmake --build build-ext-release --config Release
+      - name: Get Godot and its Windows export templates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'https://github.com/godotengine/godot/releases/download/4.5-stable'
+          $files = 'Godot_v4.5-stable_win64.exe.zip', 'Godot_v4.5-stable_export_templates.tpz'
+          Invoke-WebRequest "$base/SHA512-SUMS.txt" -OutFile SHA512-SUMS.txt
+          foreach ($f in $files) {
+            Invoke-WebRequest "$base/$f" -OutFile $f
+            $want = ((Get-Content SHA512-SUMS.txt) | Where-Object { $_ -match "  $([regex]::Escape($f))$" }).Split(' ')[0]
+            if ((Get-FileHash $f -Algorithm SHA512).Hash -ne $want) { throw "Checksum mismatch: $f" }
+          }
+          Expand-Archive Godot_v4.5-stable_win64.exe.zip godot-bin
+          New-Item -ItemType File godot-bin\._sc_   # self-contained: templates live beside the editor
+          $t = 'godot-bin\editor_data\export_templates\4.5.stable'
+          New-Item -ItemType Directory -Force $t | Out-Null
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead("$PWD\Godot_v4.5-stable_export_templates.tpz")
+          foreach ($e in $zip.Entries) {
+            if ($e.Name -match '^(version\.txt|windows_release_x86_64\.exe)$') {
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($e, "$PWD\$t\$($e.Name)", $true)
+            }
+          }
+          $zip.Dispose()
+      - name: Export the app
+        shell: pwsh
+        run: ./tools/package_windows.ps1 -Godot "$PWD\godot-bin\Godot_v4.5-stable_win64_console.exe"
+      - name: Check the exported app starts and runs the simulated calibration
+        shell: pwsh
+        run: |
+          $app = "$PWD\dist\ProjectionMapper"
+          foreach ($run in @(@('--headless', '--quit'), @('--headless', '--script', "$PWD/godot/tests/e2e_sim.gd"))) {
+            $p = Start-Process "$app\ProjectionMapper.exe" -ArgumentList $run -Wait -PassThru -WorkingDirectory $app -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+            Get-Content out.txt, err.txt
+            if ($p.ExitCode -ne 0) { throw "ProjectionMapper.exe $run exited with $($p.ExitCode)" }
+          }
+      - name: Upload the app
         uses: actions/upload-artifact@v4
         with:
           name: projection-mapper-windows
-          path: |
-            godot
-            !godot/.godot
+          path: dist/ProjectionMapper

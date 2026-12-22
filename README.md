@@ -59,9 +59,8 @@ Google not to store it (`store: false`).
 ## Run on Windows
 
 **Easiest:** download the `projection-mapper-windows` artifact from the latest successful
-GitHub Actions run, unzip it, and open the folder with
-[Godot 4.5+](https://godotengine.org/download/windows/) (`Godot.exe --path <folder>` or
-Import in the project manager). Press F5 to run.
+GitHub Actions run, unzip it and run `ProjectionMapper.exe`. Nothing else to install. For scene
+scan, copy `.env.example` beside it to `.env` and fill in your Gemini key.
 
 **Build it yourself:**
 
@@ -78,6 +77,21 @@ Import in the project manager). Press F5 to run.
    ```
    The DLLs land in `godot/bin/`.
 4. Open `godot/` in Godot 4.5+ and run.
+
+**Build `ProjectionMapper.exe` yourself:**
+
+1. Build the extension as above, then once more for release exports (a debug build makes the
+   exported app crash on exit):
+   ```
+   cmake -S gdextension -B build-release -G "Visual Studio 17 2022" -A x64 -DOpenCV_DIR=C:/tools/opencv/build -DGODOTCPP_TARGET=template_release
+   cmake --build build-release --config Release
+   ```
+2. Install Godot's export templates for 4.5 (Editor > Manage Export Templates, or extract
+   `Godot_v4.5-stable_export_templates.tpz` from the Godot release into
+   `%APPDATA%\Godot\export_templates\4.5.stable`).
+3. Run `powershell -ExecutionPolicy Bypass -File tools\package_windows.ps1 -Godot <path to Godot console exe>`.
+   You get `dist\ProjectionMapper\` and `dist\ProjectionMapper-windows.zip`, with the OpenCV and
+   Visual C++ runtime DLLs included.
 
 ## Try it without hardware
 
