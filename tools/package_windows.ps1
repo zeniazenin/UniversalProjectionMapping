@@ -27,6 +27,13 @@ try {
     $log = cmd /c "`"$Godot`" --headless --path `"$repo\godot`" --export-release `"Windows Desktop`" `"$exe`" 2>&1"
     $code = $LASTEXITCODE
     $log | Write-Host
+    # On GitHub's Windows runners the editor can crash while shutting down after a complete export.
+    # Accept that only when the pack was fully written; run the exe afterwards to prove it works.
+    $packed = [bool]($log -match 'DONE.*savepack')
+    if ($code -ne 0 -and $packed -and (Test-Path $exe)) {
+        Write-Warning "Godot exited with $code after finishing the export. Test the exe before using it."
+        $code = 0
+    }
     if ($code -ne 0 -or -not (Test-Path $exe)) {
         $lines = @($log | Where-Object { $_ -match '\S' -and $_ -notmatch 'no debug info in PE/COFF' })
         $crash = [array]::FindIndex([string[]]$lines, [Predicate[string]]{ param($l) $l -match 'CrashHandler|Program crashed|BACKTRACE' })
