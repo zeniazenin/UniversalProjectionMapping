@@ -28,8 +28,10 @@ try {
     $code = $LASTEXITCODE
     $log | Write-Host
     if ($code -ne 0 -or -not (Test-Path $exe)) {
-        $tail = ($log | Where-Object { $_ -match '\S' } | Select-Object -Last 15) -join "`n"
-        throw "Godot export failed (exit $code). Are the export templates installed?`n$tail"
+        $lines = @($log | Where-Object { $_ -match '\S' -and $_ -notmatch 'no debug info in PE/COFF' })
+        $crash = [array]::FindIndex([string[]]$lines, [Predicate[string]]{ param($l) $l -match 'CrashHandler|Program crashed|BACKTRACE' })
+        $show = if ($crash -ge 0) { $lines[[math]::Max(0, $crash - 12)..[math]::Min($lines.Count - 1, $crash + 8)] } else { $lines | Select-Object -Last 15 }
+        throw "Godot export failed (exit $code, exe written: $(Test-Path $exe)). Are the export templates installed?`n$($show -join "`n")"
     }
     # Godot copies the release extension itself; the debug one doesn't belong in a release.
     Copy-Item "$bin\*.dll" $app -Exclude 'opencv_world*d.dll', 'libprojection_core.dll'
