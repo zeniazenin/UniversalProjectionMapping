@@ -2,7 +2,6 @@ name: build
 
 on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -81,7 +80,15 @@ jobs:
           $zip.Dispose()
       - name: Export the app
         shell: pwsh
-        run: ./tools/package_windows.ps1 -Godot "$PWD\godot-bin\Godot_v4.5-stable_win64_console.exe"
+        run: |
+          try {
+            ./tools/package_windows.ps1 -Godot "$PWD\godot-bin\Godot_v4.5-stable_win64_console.exe"
+          } catch {
+            # Annotations show on the run page without signing in, unlike the log.
+            $msg = "$($_.Exception.Message)" -replace '%', '%25' -replace "`r?`n", '%0A'
+            Write-Output "::error title=Export failed::$msg"
+            exit 1
+          }
       - name: Check the exported app starts and runs the simulated calibration
         shell: pwsh
         run: |

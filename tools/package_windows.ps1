@@ -24,9 +24,12 @@ New-Item -ItemType Directory -Force $app | Out-Null
 
 try {
     # cmd keeps Godot's stderr from being turned into PowerShell errors.
-    cmd /c "`"$Godot`" --headless --path `"$repo\godot`" --export-release `"Windows Desktop`" `"$exe`" 2>&1"
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exe)) {
-        throw "Godot export failed (exit $LASTEXITCODE). Are the export templates installed?"
+    $log = cmd /c "`"$Godot`" --headless --path `"$repo\godot`" --export-release `"Windows Desktop`" `"$exe`" 2>&1"
+    $code = $LASTEXITCODE
+    $log | Write-Host
+    if ($code -ne 0 -or -not (Test-Path $exe)) {
+        $tail = ($log | Where-Object { $_ -match '\S' } | Select-Object -Last 15) -join "`n"
+        throw "Godot export failed (exit $code). Are the export templates installed?`n$tail"
     }
     # Godot copies the release extension itself; the debug one doesn't belong in a release.
     Copy-Item "$bin\*.dll" $app -Exclude 'opencv_world*d.dll', 'libprojection_core.dll'
