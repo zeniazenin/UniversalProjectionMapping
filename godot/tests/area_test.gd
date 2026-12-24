@@ -53,6 +53,17 @@ func _test_round_trip() -> void:
 		check(back.distance_to(q) < 0.01, "canvas -> camera -> canvas round trip at %s" % q)
 		var p := ProjectableArea.apply(h, a.camera_point(q))
 		check(p.distance_to(q * Vector2(1920, 1080) / Vector2(a.view_size)) < 0.5, "canvas -> camera -> projector at %s" % q)
+	# Something in front of the wall catches light lower in the picture than the wall would:
+	# the lit region reaches below the projector's rectangle, and the area follows it.
+	var lit := PackedVector2Array([cam[0], cam[1], cam[2], Vector2(900, 690), Vector2(560, 690), cam[3]])
+	var b := ProjectableArea.create(h, Vector2i(1280, 720), Vector2i(1920, 1080), Vector2i(1280, 720), lit)
+	check(b.view_size.y > a.view_size.y and b.view_size.x == a.view_size.x, "canvas grows to show the lit table: %s vs %s" % [b.view_size, a.view_size])
+	check(b.projector_rect.size.is_equal_approx(Vector2(a.view_size)) and b.projector_rect.position == Vector2.ZERO, "projector rectangle kept: %s" % b.projector_rect)
+	check(b.contains(PackedVector2Array([Vector2(700, 680)])), "the lit table is in the area")
+	check(not b.contains(PackedVector2Array([Vector2(1250, 700)])), "unlit floor isn't")
+	for i in 4:
+		check(b.view_point(cam[i]).distance_to(proj[i] * Vector2(b.projector_rect.size) / Vector2(1920, 1080)) < 0.5, "wall corner %d still on the projector's corner" % i)
+
 	# The view: drawing can't leave the area.
 	var view := CameraView.new()
 	view.size = Vector2(1600, 900)

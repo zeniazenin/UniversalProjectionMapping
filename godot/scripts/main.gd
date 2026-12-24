@@ -988,10 +988,16 @@ func _show_result_step(result: Dictionary) -> void:
 	_clear_panel()
 	var rms: float = result.get("rms_error", 0.0)
 	var coverage: float = result.get("coverage", 0.0)
-	var good := rms < 2.0 and coverage > 0.8
+	var filled: float = result.get("filled", 0.0)
+	var known := coverage + filled
+	var good := rms < 2.0 and known > 0.8
 	_heading("Calibration done" if good else "Calibration needs another try")
-	_paragraph("Alignment error: %.2f projector pixels\nMeasured area: %d%% of the projection" % [rms, int(coverage * 100)])
-	if coverage <= 0.8:
+	var lines := "Alignment error: %.2f projector pixels\nMeasured: %d%% of the projection" % [rms, roundi(coverage * 100)]
+	if filled > 0.005:
+		lines += "\nFilled in from measurements next to it: %d%%" % roundi(filled * 100)
+	lines += "\nEstimated (not seen by the camera): %d%%" % roundi(maxf(0.0, 1.0 - known) * 100)
+	_paragraph(lines)
+	if known <= 0.8:
 		_paragraph("Parts of the projection weren't visible to the camera. They use an estimate, which can be off on non-flat surfaces.")
 	_paragraph("The projector shows the measured area in green. Saved, so you won't need to redo this unless the camera or projector moves.")
 	if projector.visible:

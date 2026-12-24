@@ -73,11 +73,12 @@ Outline outlineToProjector(const Outline& outline, cv::Size imageSize, const Cal
     const cv::Size target = calibrated ? calibration.cameraSize() : projectorSize;
     const float sx = float(target.width) / float(imageSize.width);
     const float sy = float(target.height) / float(imageSize.height);
-    for (const auto& p : outline) {
-        const cv::Point2f q(p.x * sx, p.y * sy);
-        const cv::Point2f r = calibrated ? calibration.cameraToProjector(q) : q;
+    Outline scaled;
+    scaled.reserve(outline.size());
+    for (const auto& p : outline) scaled.emplace_back(p.x * sx, p.y * sy);
+    const Outline mapped = calibrated ? calibration.outlineToProjector(scaled) : scaled;
+    for (const auto& r : mapped)
         if (std::isfinite(r.x) && std::isfinite(r.y)) out.push_back(r);
-    }
     if (out.size() < 3) out.clear();
     return out;
 }

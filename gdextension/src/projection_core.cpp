@@ -9,9 +9,11 @@
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 
 namespace godot {
@@ -276,6 +278,13 @@ Dictionary ProjectionCore::calibration_solve() {
         out["error"] = "Not all calibration patterns were captured";
         return out;
     }
+    if (!capture_dump_dir_.empty()) {
+        for (size_t i = 0; i < captures_.size(); ++i) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "/cap_%02d.png", int(i));
+            cv::imwrite(capture_dump_dir_ + name, captures_[i]);
+        }
+    }
     const pm::DecodeResult d = gray_->decode(captures_);
     out["decoded_share"] = d.validFraction;
     pm::Calibration cal;
@@ -288,8 +297,12 @@ Dictionary ProjectionCore::calibration_solve() {
     out["ok"] = true;
     out["rms_error"] = calibration_.rmsError();
     out["coverage"] = calibration_.coverage();
+    out["filled"] = calibration_.filled();
+    out["rejected"] = calibration_.rejected();
     return out;
 }
+
+void ProjectionCore::set_capture_dump_dir(const String& dir) { capture_dump_dir_ = dir.is_empty() ? std::string() : globalizePath(dir); }
 
 bool ProjectionCore::has_calibration() const { return calibration_.isValid(); }
 
@@ -301,6 +314,15 @@ Dictionary ProjectionCore::calibration_info() const {
     out["camera_size"] = Vector2(calibration_.cameraSize().width, calibration_.cameraSize().height);
     out["rms_error"] = calibration_.rmsError();
     out["coverage"] = calibration_.coverage();
+    out["filled"] = calibration_.filled();
+    out["rejected"] = calibration_.rejected();
+    return out;
+}
+
+PackedVector2Array ProjectionCore::calibration_lit_outline() const {
+    PackedVector2Array out;
+    if (!calibration_.isValid()) return out;
+    for (const auto& p : calibration_.litOutline()) out.push_back(Vector2(p.x, p.y));
     return out;
 }
 
@@ -333,6 +355,24 @@ Ref<Image> ProjectionCore::warp_perspective(const Ref<Image>& image, const Packe
     cv::Mat out;
     cv::warpPerspective(imageToMat(image), out, H, cv::Size(out_size.x, out_size.y), cv::INTER_CUBIC,
                         cv::BORDER_CONSTANT, cv::Scalar::all(0));
+    return matToImage(out);
+}
+
+Ref<Image> ProjectionCore::warp_perspective_masked(const Ref<Image>& image, const PackedFloat64Array& homography,
+                                                   const Vector2i& out_size, const PackedVector2Array& keep) const {
+    Ref<Image> warped = warp_perspective(image, homography, out_size);
+    if (warped.is_null() || keep.size() < 3) return warped;
+    // Blank everything outside `keep` (given in source pixels), in the warped picture.
+    cv::Mat H(3, 3, CV_64F);
+    for (int i = 0; i < 9; ++i) H.at<double>(i / 3, i % 3) = homography[i];
+    std::vector<cv::Point2f> src, dst;
+    for (int i = 0; i < keep.size(); ++i) src.emplace_back(keep[i].x, keep[i].y);
+    cv::perspectiveTransform(src, dst, H);
+    std::vector<cv::Point> poly;
+    for (const auto& p : dst) poly.emplace_back(int(std::lround(p.x)), int(std::lround(p.y)));
+    cv::Mat out = imageToMat(warped), mask(out.size(), CV_8U, cv::Scalar(0));
+    cv::fillPoly(mask, std::vector<std::vector<cv::Point>>{poly}, cv::Scalar(255), cv::LINE_AA);
+    out.setTo(cv::Scalar::all(0), mask == 0);
     return matToImage(out);
 }
 
@@ -405,6 +445,8 @@ void ProjectionCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("monitor_rects"), &ProjectionCore::monitor_rects);
     ClassDB::bind_method(D_METHOD("monitors"), &ProjectionCore::monitors);
     ClassDB::bind_method(D_METHOD("calibration_homography"), &ProjectionCore::calibration_homography);
+    ClassDB::bind_method(D_METHOD("calibration_lit_outline"), &ProjectionCore::calibration_lit_outline);
+    ClassDB::bind_method(D_METHOD("warp_perspective_masked", "image", "homography", "out_size", "keep"), &ProjectionCore::warp_perspective_masked);
     ClassDB::bind_method(D_METHOD("warp_perspective", "image", "homography", "out_size"), &ProjectionCore::warp_perspective);
     ClassDB::bind_method(D_METHOD("window_state", "native_handle"), &ProjectionCore::window_state);
     ClassDB::bind_method(D_METHOD("list_camera_devices"), &ProjectionCore::list_camera_devices);
@@ -427,6 +469,7 @@ void ProjectionCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("calibration_capture", "min_frame_id"), &ProjectionCore::calibration_capture);
     ClassDB::bind_method(D_METHOD("calibration_captured_count"), &ProjectionCore::calibration_captured_count);
     ClassDB::bind_method(D_METHOD("calibration_solve"), &ProjectionCore::calibration_solve);
+    ClassDB::bind_method(D_METHOD("set_capture_dump_dir", "dir"), &ProjectionCore::set_capture_dump_dir);
 
     ClassDB::bind_method(D_METHOD("has_calibration"), &ProjectionCore::has_calibration);
     ClassDB::bind_method(D_METHOD("calibration_info"), &ProjectionCore::calibration_info);

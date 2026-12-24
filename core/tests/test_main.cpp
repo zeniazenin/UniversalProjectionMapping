@@ -162,6 +162,118 @@ static void testSimulatedCalibration(cv::Size proj, cv::Size cam) {
     std::printf("  timings: simulate %.0f ms, decode %.0f ms, build %.0f ms\n", ms(t0, t1), ms(t1, t2), ms(t2, t3));
 }
 
+// A box standing in front of the wall: the projector's light that hits it shows up in the camera
+// well away from where the wall would put it (over 100 projector px of parallax), and a few
+// pixels per frame are garbage (decode noise). The box must be kept as a surface of its own.
+static void testParallax() {
+    const cv::Size proj(1920, 1080), cam(1280, 720);
+    Scene s = makeScene(proj, cam, {{150, 95}, {1150, 70}, {1185, 650}, {105, 620}});
+    const cv::Rect boxP(760, 420, 420, 300);  // part of the projector image that lands on the box
+    cv::Mat shift = (cv::Mat_<double>(3, 3) << 1.04, 0, -20, 0, 1.04, 62, 0, 0, 1);
+    const cv::Mat Hbox = shift * s.Hpc;  // projector -> camera on the box's face
+    std::vector<cv::Point2f> pq = {{float(boxP.x), float(boxP.y)}, {float(boxP.br().x), float(boxP.y)},
+                                   {float(boxP.br().x), float(boxP.br().y)}, {float(boxP.x), float(boxP.br().y)}},
+                             boxCam, wallCam;
+    cv::perspectiveTransform(pq, boxCam, Hbox);
+    cv::perspectiveTransform(pq, wallCam, s.Hpc);
+    cv::Mat boxMask(cam, CV_8U, cv::Scalar(0));
+    std::vector<cv::Point> bc;
+    for (auto& p : boxCam) bc.emplace_back(int(std::lround(p.x)), int(std::lround(p.y)));
+    cv::fillPoly(boxMask, std::vector<std::vector<cv::Point>>{bc}, 255);
+    cv::RNG noiseRng(99);
+    auto capture = [&](const cv::Mat& pattern) {
+        cv::Mat wallPat = pattern.clone();
+        wallPat(boxP).setTo(0);  // the box's shadow on the wall
+        cv::Mat wall = s.capture(wallPat), box;
+        cv::Mat warped;
+        cv::warpPerspective(pattern, warped, Hbox, cam, cv::INTER_AREA, cv::BORDER_CONSTANT, 0);
+        warped.convertTo(box, CV_8U, 0.9 * s.gain / 255.0, s.ambient);
+        cv::GaussianBlur(box, box, cv::Size(0, 0), 0.8);
+        box.copyTo(wall, boxMask);
+        for (int i = 0; i < cam.area() / 400; ++i)  // garbage pixels
+            wall.at<uchar>(noiseRng.uniform(0, cam.height), noiseRng.uniform(0, cam.width)) = uchar(noiseRng.uniform(0, 256));
+        return wall;
+    };
+    pm::GrayCode gc(proj.width, proj.height);
+    std::vector<cv::Mat> caps;
+    for (int i = 0; i < gc.patternCount(); ++i) caps.push_back(capture(gc.pattern(i)));
+    const pm::DecodeResult d = gc.decode(caps);
+    const cv::Mat Hcb = Hbox.inv(), Hcw = s.Hpc.inv();
+    std::vector<cv::Point2f> c0, c1;
+    cv::perspectiveTransform(std::vector<cv::Point2f>{boxCam[0]}, c0, Hcw);
+    std::printf("  box parallax: %.0f projector px\n", cv::norm(c0[0] - pq[0]));
+    CHECK(cv::norm(c0[0] - pq[0]) > 100, "parallax too small");
+
+    // The box's own outline, slightly inside its face as a detector would draw it.
+    std::vector<cv::Point2f> outline;
+    const cv::Point2f mid = (boxCam[0] + boxCam[2]) * 0.5f;
+    for (auto& p : boxCam) outline.push_back(p + (mid - p) * 0.03f);
+    std::vector<cv::Point2f> want;
+    cv::perspectiveTransform(outline, want, Hcb);
+
+    double err[2] = {0, 0};
+    for (int legacy = 0; legacy < 2; ++legacy) {
+        pm::CalibrationOptions o;
+        o.legacyGlobalRejection = legacy;
+        pm::Calibration cal;
+        CHECK(cal.build(d, proj, o), "build failed");
+        // Point by point on the box face and the wall.
+        std::vector<double> boxErr, wallErr;
+        for (int y = 0; y < cam.height; y += 3)
+            for (int x = 0; x < cam.width; x += 3) {
+                if (!d.valid.at<uchar>(y, x)) continue;
+                const bool onBox = boxMask.at<uchar>(y, x) && cv::pointPolygonTest(boxCam, {float(x), float(y)}, true) > 3;
+                std::vector<cv::Point2f> t;
+                cv::perspectiveTransform(std::vector<cv::Point2f>{{x + 0.5f, y + 0.5f}}, t, onBox ? Hcb : Hcw);
+                const cv::Point2f q = cal.cameraToProjector({float(x), float(y)});
+                (onBox ? boxErr : wallErr).push_back(cv::norm(q - t[0]));
+            }
+        std::sort(boxErr.begin(), boxErr.end());
+        std::sort(wallErr.begin(), wallErr.end());
+        const auto mapped = cal.outlineToProjector(outline);
+        double worst = 0;
+        for (size_t i = 0; i < want.size(); ++i) worst = std::max(worst, double(cv::norm(mapped[i] - want[i])));
+        err[legacy] = worst;
+        // Projector cells on the box look at the box, not the wall.
+        double inv = 0;
+        int n = 0;
+        for (int y = boxP.y + 20; y < boxP.br().y - 20; y += 11)
+            for (int x = boxP.x + 20; x < boxP.br().x - 20; x += 11) {
+                std::vector<cv::Point2f> t;
+                cv::perspectiveTransform(std::vector<cv::Point2f>{{x + 0.5f, y + 0.5f}}, t, Hbox);
+                inv += std::hypot(cal.projectorToCameraX().at<float>(y, x) - t[0].x, cal.projectorToCameraY().at<float>(y, x) - t[0].y);
+                ++n;
+            }
+        std::printf("  %s: box median %.1f px, wall median %.1f px, box outline worst %.1f px, box cells -> camera %.2f px, dropped %.1f%%\n",
+                    legacy ? "old rule" : "new rule", boxErr[boxErr.size() / 2], wallErr[wallErr.size() / 2], worst, inv / n,
+                    100 * cal.rejected());
+        if (!legacy) {
+            CHECK(boxErr[boxErr.size() / 2] < 3, "box median %.1f", boxErr[boxErr.size() / 2]);
+            CHECK(boxErr[boxErr.size() * 95 / 100] < 8, "box p95 %.1f", boxErr[boxErr.size() * 95 / 100]);
+            CHECK(wallErr[wallErr.size() / 2] < 3, "wall median %.1f", wallErr[wallErr.size() / 2]);
+            CHECK(worst < 6, "box outline off by %.1f projector px", worst);
+            CHECK(inv / n < 1.5, "box cells map %.2f camera px off", inv / n);
+            CHECK(cal.rejected() > 0.001, "noise not dropped");
+            // The lit region reaches the box.
+            const auto lit = cal.litOutline();
+            CHECK(lit.size() >= 3 && cv::pointPolygonTest(lit, boxCam[2] + (mid - boxCam[2]) * 0.05f, false) >= 0,
+                  "lit outline misses the box");
+            // Saved and loaded, the box is still its own surface.
+            const std::string path = "pm_test_parallax.bin";
+            CHECK(cal.save(path), "save");
+            pm::Calibration loaded;
+            CHECK(loaded.load(path), "load");
+            const auto again = loaded.outlineToProjector(outline);
+            double w2 = 0;
+            for (size_t i = 0; i < want.size(); ++i) w2 = std::max(w2, double(cv::norm(again[i] - want[i])));
+            CHECK(w2 < 6, "after load, box outline off by %.1f", w2);
+            CHECK(cv::countNonZero(loaded.litMask()) == cv::countNonZero(cal.litMask()), "lit mask not saved");
+            std::remove(path.c_str());
+        }
+    }
+    CHECK(err[1] > 30, "the old rule should miss the box (%.1f px)", err[1]);
+}
+
 static bool hasHint(const pm::PlacementReport& r, pm::HintKind k) {
     for (auto& h : r.hints)
         if (h.kind == k) return true;
@@ -326,6 +438,8 @@ int main() {
     testSimulatedCalibration({1280, 720}, {960, 720});
     std::printf("Simulated calibration (1080p projector, 720p camera)\n");
     testSimulatedCalibration({1920, 1080}, {1280, 720});
+    std::printf("Box in front of the wall\n");
+    testParallax();
     std::printf("Placement guidance\n");
     testPlacement();
     std::printf("Object outlines\n");

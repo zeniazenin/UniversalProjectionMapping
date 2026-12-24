@@ -83,6 +83,7 @@ DecodeResult GrayCode::decode(const std::vector<cv::Mat>& captures, int minContr
         uchar* o = ok.ptr<uchar>(y);
         for (int x = 0; x < size.width; ++x) o[x] = (int(w[x]) - int(b[x]) >= minContrast) ? 255 : 0;
     }
+    const cv::Mat lit = ok.clone();
 
     // The finest stripes are often narrower than a camera pixel and wash out. Low contrast on
     // the last few bits is tolerated (the sign is still the best guess, error stays within a few
@@ -111,6 +112,7 @@ DecodeResult GrayCode::decode(const std::vector<cv::Mat>& captures, int minContr
     }
 
     DecodeResult r;
+    r.lit = lit;
     r.projX = cv::Mat(size, CV_32S, cv::Scalar(-1));
     r.projY = cv::Mat(size, CV_32S, cv::Scalar(-1));
     r.valid = cv::Mat(size, CV_8U, cv::Scalar(0));

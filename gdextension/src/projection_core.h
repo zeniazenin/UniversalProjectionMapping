@@ -68,6 +68,7 @@ public:
     bool calibration_capture(int min_frame_id);  // store the newest camera frame if its id >= min_frame_id
     int calibration_captured_count() const;
     Dictionary calibration_solve();
+    void set_capture_dump_dir(const String& dir);
 
     bool has_calibration() const;
     Dictionary calibration_info() const;
@@ -78,6 +79,9 @@ public:
     // Camera -> projector homography of the calibration (row-major 3x3, calibration camera
     // pixels to projector pixels). Empty without a calibration.
     PackedFloat64Array calibration_homography() const;
+    PackedVector2Array calibration_lit_outline() const;
+    Ref<Image> warp_perspective_masked(const Ref<Image>& image, const PackedFloat64Array& homography,
+                                       const Vector2i& out_size, const PackedVector2Array& keep) const;
     // Perspective warp of any image with a row-major 3x3 homography (source -> output pixels).
     Ref<Image> warp_perspective(const Ref<Image>& image, const PackedFloat64Array& homography, const Vector2i& out_size) const;
     Vector2 camera_to_projector(const Vector2& camera_point) const;
@@ -108,6 +112,7 @@ private:
     cv::Mat ambient_;
     std::unique_ptr<pm::GrayCode> gray_;
     std::vector<cv::Mat> captures_;
+    std::string capture_dump_dir_;  // when set, calibration_solve() writes the raw captures here
     pm::Calibration calibration_;
 };
 

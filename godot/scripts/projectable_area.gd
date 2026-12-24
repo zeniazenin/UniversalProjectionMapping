@@ -2,9 +2,11 @@
 ##
 ## Create mode works in this area only: the canvas shows it straightened to the projector's
 ## shape (camera picture -> "view" pixels through the calibration's homography), Gemini is
-## sent only this picture, and outlines are clipped to it. The homography keeps the picture
-## whole; outlines still reach the projector through the dense per-pixel map, so light lands
-## on real 3D objects.
+## sent only this picture, and outlines are clipped to it. The area is what the projector
+## actually lights, so a table in front of the wall, which catches light lower in the
+## picture than the wall would, is part of it: the canvas grows to show it and anything
+## unlit is blanked. The homography keeps the picture whole; outlines still reach the
+## projector through the dense per-pixel map, so light lands on real 3D objects.
 class_name ProjectableArea
 extends RefCounted
 
@@ -17,6 +19,7 @@ var to_view := PackedFloat64Array()     # camera still px -> view px, row-major 
 var to_camera := PackedFloat64Array()   # view px -> camera still px
 var polygon := PackedVector2Array()     # the area in camera still px, clipped to the frame
 var partly_outside := false             # part of the projection is outside the camera's view
+var projector_rect := Rect2()           # the projector's own rectangle, in view px
 var _area := 0.0
 
 
@@ -28,11 +31,16 @@ static func from_calibration(core: Object, still_size: Vector2i) -> ProjectableA
 	if h.size() != 9:
 		return null
 	var info: Dictionary = core.calibration_info()
-	return create(h, Vector2i(info.camera_size), Vector2i(info.projector_size), still_size)
+	var lit := PackedVector2Array()
+	if core.has_method("calibration_lit_outline"):
+		lit = core.calibration_lit_outline()
+	return create(h, Vector2i(info.camera_size), Vector2i(info.projector_size), still_size, lit)
 
 
-## h: calibration camera px -> projector px.
-static func create(h: PackedFloat64Array, cal_camera: Vector2i, projector: Vector2i, still_size: Vector2i) -> ProjectableArea:
+## h: calibration camera px -> projector px. lit: outline of the lit camera pixels (calibration
+## camera px); empty to use the projector's rectangle on the wall.
+static func create(h: PackedFloat64Array, cal_camera: Vector2i, projector: Vector2i, still_size: Vector2i,
+		lit := PackedVector2Array()) -> ProjectableArea:
 	if cal_camera.x <= 0 or projector.x <= 0 or still_size.x <= 0:
 		return null
 	var a := ProjectableArea.new()
@@ -60,13 +68,46 @@ static func create(h: PackedFloat64Array, cal_camera: Vector2i, projector: Vecto
 	var inside := Geometry2D.intersect_polygons(corners, frame)
 	if inside.is_empty():
 		return null
-	a.polygon = inside[0]
-	for piece in inside:
-		if _poly_area(piece) > _poly_area(a.polygon):
-			a.polygon = piece
+	a.polygon = _largest(inside)
+	a.partly_outside = _poly_area(corners) > _poly_area(a.polygon) * 1.01
+	# What's really lit, when known and sensible (a stray reflection can't replace the area).
+	if lit.size() >= 3:
+		var k := Vector2(still_size) / Vector2(cal_camera)
+		var lit_still := PackedVector2Array()
+		for p in lit:
+			lit_still.append(p * k)
+		var lit_in := Geometry2D.intersect_polygons(lit_still, frame)
+		if not lit_in.is_empty():
+			var piece := _largest(lit_in)
+			var overlap := Geometry2D.intersect_polygons(piece, a.polygon)
+			if not overlap.is_empty() and _poly_area(_largest(overlap)) > 0.5 * _poly_area(a.polygon):
+				# The projector's rectangle on the wall stays in (dark things there are still lit);
+				# the lit region adds what sticks out of it, like a table in front.
+				a.polygon = _largest(Geometry2D.merge_polygons(a.polygon, piece))
+	# Grow the canvas to show lit parts beyond the projector's rectangle (at most half again).
+	a.projector_rect = Rect2(Vector2.ZERO, Vector2(a.view_size))
+	var box := a.projector_rect
+	for p in a.polygon:
+		box = box.expand(apply(a.to_view, p))
+	var limit := a.projector_rect.grow_individual(a.view_size.x * 0.25, a.view_size.y * 0.25, a.view_size.x * 0.25, a.view_size.y * 0.25)
+	box = box.intersection(limit)
+	var origin := (box.position + Vector2(0.01, 0.01)).floor()  # rounding noise isn't growth
+	var end := (box.end - Vector2(0.01, 0.01)).ceil()
+	if origin != Vector2.ZERO or end != Vector2(a.view_size):
+		a.to_view = mul(PackedFloat64Array([1, 0, -origin.x, 0, 1, -origin.y, 0, 0, 1]), a.to_view)
+		a.to_camera = inverse(a.to_view)
+		a.view_size = Vector2i(end - origin)
+		a.projector_rect.position -= origin
 	a._area = _poly_area(a.polygon)
-	a.partly_outside = _poly_area(corners) > a._area * 1.01
 	return a
+
+
+static func _largest(pieces: Array) -> PackedVector2Array:
+	var best := PackedVector2Array()
+	for piece in pieces:
+		if _poly_area(piece) > _poly_area(best):
+			best = piece
+	return best
 
 
 func view_point(p: Vector2) -> Vector2:
@@ -95,7 +136,8 @@ func camera_points(pts: PackedVector2Array) -> PackedVector2Array:
 func view_image(core: Object, still: Image) -> Image:
 	if still == null:
 		return null
-	return core.warp_perspective(still, to_view, view_size)
+	# Anything outside the area (unlit) is blanked: not shown, and never sent to Gemini.
+	return core.warp_perspective_masked(still, to_view, view_size, polygon)
 
 
 ## An outline (camera px) cut to the area: the largest piece inside, or empty when nothing

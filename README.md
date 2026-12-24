@@ -36,6 +36,11 @@ The app has two modes, switched at the top: **Setup** (connect, place the camera
 **Create** (the editor). Once a calibration exists for the connected camera and projector, the app
 opens straight into Create; **Recalibrate** at the bottom goes back to Setup.
 
+- Calibration keeps things that stand out from the wall (a table, a vase): each decoded camera
+  pixel is checked against its neighbours rather than against the wall, runs of agreeing pixels
+  are surfaces, and gaps are filled from the same surface. Outlines are mapped from measurements
+  inside the object, so an edge point doesn't jump to the wall behind it. `core/tools/cal_lab`
+  replays saved captures offline to compare rules.
 - Calibrated, Create works in the projector's area only: the picture shows just the part the
   projector lights, straightened to the projector's shape, and only that part is sent to Gemini
   (scan, describe, refine). Outlines crossing the edge are cut to it; objects entirely outside are

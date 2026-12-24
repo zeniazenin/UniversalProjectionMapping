@@ -15,6 +15,7 @@ struct DecodeResult {
     cv::Mat projX;   // CV_32S, camera sized, projector column seen by each camera pixel (-1 = unknown)
     cv::Mat projY;   // CV_32S, camera sized, projector row (-1 = unknown)
     cv::Mat valid;   // CV_8U, 255 where both projX and projY decoded
+    cv::Mat lit;     // CV_8U, 255 where the white frame was clearly brighter than the black one
     double validFraction = 0.0;  // share of camera pixels that decoded
 };
 
