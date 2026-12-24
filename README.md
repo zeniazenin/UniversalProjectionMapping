@@ -36,6 +36,11 @@ The app has two modes, switched at the top: **Setup** (connect, place the camera
 **Create** (the editor). Once a calibration exists for the connected camera and projector, the app
 opens straight into Create; **Recalibrate** at the bottom goes back to Setup.
 
+- Calibrated, Create works in the projector's area only: the picture shows just the part the
+  projector lights, straightened to the projector's shape, and only that part is sent to Gemini
+  (scan, describe, refine). Outlines crossing the edge are cut to it; objects entirely outside are
+  hidden, not deleted, and come back if the setup changes to cover them. Drawing stays inside.
+  Without a calibration the whole picture is used.
 - Layout: objects on the left (with their effects nested under them), the picture in the middle,
   the effect gallery or the selected effect's settings on the right, show controls and the
   projector's status along the bottom.
@@ -156,6 +161,7 @@ godot --headless --path godot --script res://tests/effect_parse_test.gd   # desc
 godot --path godot --script res://tests/effects_test.gd    # every effect stays inside its object
 godot --path godot --script res://tests/mapping_test.gd    # editor end to end with the simulated camera
 godot --headless --path godot --script res://tests/devices_test.gd   # camera and projector identity
+godot --headless --path godot --script res://tests/area_test.gd      # Create works in the projector's area only
 godot --path godot --script res://tests/projector_window_test.gd   # Windows: output window really shows
 # one real scan; needs a key, uses the network and may cost money:
 godot --headless --path godot --script res://tests/live_scan.gd -- photo.jpg --refine

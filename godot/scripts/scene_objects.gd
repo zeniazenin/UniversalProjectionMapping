@@ -79,7 +79,7 @@ func load_file(path: String) -> bool:
 		if not o is Dictionary:
 			continue
 		var projector := _unpack(o.get("projector"))
-		if projector.size() < 3:
+		if projector.size() < 3 and _unpack(o.get("camera")).size() < 3:
 			continue
 		var layers := []
 		for l in o.get("layers") if o.get("layers") is Array else []:

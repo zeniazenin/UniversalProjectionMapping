@@ -63,6 +63,8 @@ var _camera_signature := ""  # cameras last seen
 var _device_poll := 0.0
 var _output_check := 0.0
 var _output_warned := false
+## The projector's area in the still, while Create works calibrated (null: the whole picture).
+var area: ProjectableArea
 var _calibration_note := ""  # said once Create is open, e.g. which saved calibration was loaded
 var _open_source := ""       # what the open camera was opened with
 var _camera_names := PackedStringArray()  # local cameras; position N is source "N"
@@ -1005,10 +1007,69 @@ func _show_result_step(result: Dictionary) -> void:
 ## Recomputes projector outlines from the camera ones, so a new calibration applies to old objects.
 func _remap_objects() -> void:
 	scene.projector_size = Vector2i(core.calibration_info().projector_size) if _use_calibration else projector.resolution()
+	update_area()
 	for o in scene.objects:
-		if o.camera.size() < 3 or scene.image_size.x < 1 or scene.image_size.y < 1:
-			continue
-		o.projector = _camera_to_projector(o.camera)
+		map_object(o)
+
+
+## The projectable area for the current still and calibration (see ProjectableArea).
+func update_area() -> void:
+	area = null
+	if _use_calibration and core and core.has_calibration():
+		var still_size := scene.image_size
+		if _still != null:
+			still_size = _still.get_size()
+		if still_size.x > 0:
+			area = ProjectableArea.from_calibration(core, still_size)
+
+
+## Derives an object's outlines from its stored camera outline: "clip" (cut to the projector's
+## area), "view" (the editor canvas) and "projector". An object entirely outside the area is
+## marked "outside" and hidden; its stored outline is never changed, so nothing is lost.
+func map_object(o: Dictionary) -> void:
+	o.erase("clip")
+	o.erase("outside")
+	if o.camera.size() < 3 or scene.image_size.x < 1 or scene.image_size.y < 1:
+		o.view = o.camera
+		return
+	var shape: PackedVector2Array = o.camera
+	if area != null:
+		if not area.contains(o.camera):
+			shape = area.clip(o.camera)
+			if shape.is_empty():
+				o.outside = true
+				o.view = PackedVector2Array()
+				o.projector = _camera_to_projector(o.camera)  # stays valid for saving
+				return
+			o.clip = shape
+		o.view = area.view_points(shape)
+	else:
+		o.view = shape
+	o.projector = _camera_to_projector(shape)
+
+
+## Number of objects hidden because they lie outside the projector's area.
+func outside_count() -> int:
+	var n := 0
+	for o in scene.objects:
+		if o.get("outside", false):
+			n += 1
+	return n
+
+
+## The picture Gemini gets: only the projectable area, straightened, or the whole still when
+## not calibrated. Outlines found in it map back with to_camera_outline().
+func gemini_image() -> Image:
+	if area != null and _still != null:
+		return area.view_image(core, _still)
+	return _still
+
+
+## Outline in gemini_image() pixels -> a clean outline in still pixels.
+func to_camera_outline(outline: PackedVector2Array) -> PackedVector2Array:
+	if area == null:
+		return outline
+	return core.polygon_to_outline(area.camera_points(outline), scene.image_size)
 
 
 ## Still pixels -> projector pixels: through the calibration, or stretched when not calibrated.
@@ -1050,7 +1111,12 @@ func _show_map_step() -> void:
 		editor._say("The calibration was made for a %d × %d projector, but it is now %d × %d. Recalibrate so effects line up."
 			% [scene.projector_size.x, scene.projector_size.y, projector.resolution().x, projector.resolution().y], true)
 	elif not _use_calibration:
-		editor._say("Not calibrated: effects are stretched over the projector and won't line up with real objects. Recalibrate at the bottom right.")
+		editor._say("Not calibrated: effects are stretched over the projector and won't line up with real objects. Calibrating also limits the picture to the projector's area. Recalibrate at the bottom right.")
+	elif area != null and area.partly_outside:
+		editor._say("Part of the projection is outside the camera's view, so that strip of the picture is black. Turn the camera or move it back to see all of it.")
+	elif outside_count() > 0:
+		editor._say("%d object%s outside the projector's area, so %s hidden. They come back if the projector or camera is moved to cover them." % [
+			outside_count(), " is" if outside_count() == 1 else "s are", "it is" if outside_count() == 1 else "they are"])
 
 
 ## Lights the scene with the projector and takes a fresh picture. False if the camera failed.

@@ -83,7 +83,7 @@ func rebuild(objects: Array[Dictionary]) -> void:
 		set_scene_image(null)
 	for o in objects:
 		var outline: PackedVector2Array = o.get(outline_key, PackedVector2Array())
-		if not o.get("visible", true) or outline.size() < 3:
+		if not o.get("visible", true) or o.get("outside", false) or outline.size() < 3:
 			continue
 		var edge := _edge_for(outline)
 		if edge.is_empty():

@@ -80,7 +80,7 @@ func _init() -> void:
 	renderer.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(renderer)
 	canvas_renderer = MappingRenderer.new()
-	canvas_renderer.outline_key = "camera"
+	canvas_renderer.outline_key = "view"
 	canvas_renderer.set_show_picture(true)
 	canvas_renderer.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(canvas_renderer)
@@ -162,6 +162,8 @@ func close() -> void:
 	view.selected = -1
 	view.hovered = -1
 	view.display_texture = null
+	view.warp = PackedFloat64Array()
+	view.unwarp = PackedFloat64Array()
 	renderer.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	canvas_renderer.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_set_gallery_live(false)
@@ -184,9 +186,19 @@ func set_still(still: Image) -> void:
 		renderer.set_scene_image(null)
 		return
 	_canvas_empty.hide()
-	view.set_frame(still)
-	canvas_renderer.set_projector_size(still.get_size())
-	canvas_renderer.set_scene_image(still)
+	# Calibrated: only the projector's area, straightened to the projector's shape.
+	var area: ProjectableArea = main.area
+	var picture := still
+	if area != null:
+		picture = area.view_image(main.core, still)
+	if picture == null:
+		picture = still
+		area = null
+	view.warp = area.to_view if area != null else PackedFloat64Array()
+	view.unwarp = area.to_camera if area != null else PackedFloat64Array()
+	view.set_frame(picture)
+	canvas_renderer.set_projector_size(picture.get_size())
+	canvas_renderer.set_scene_image(picture)
 	view.display_texture = canvas_renderer.get_texture()
 	renderer.set_scene_image(projector_still())
 
@@ -268,12 +280,22 @@ func _refresh_objects() -> void:
 		_object_box.remove_child(c)
 		c.queue_free()
 	var objects: Array[Dictionary] = main.scene.objects
+	var shown := 0
 	for o in objects:
+		if o.get("outside", false):
+			continue
+		shown += 1
 		_object_box.add_child(_object_row(o))
 		for layer in o.get("layers", []):
 			_object_box.add_child(_layer_row(o, layer))
-	_object_count.text = "%d" % objects.size() if not objects.is_empty() else ""
-	_objects_empty.visible = objects.is_empty()
+	var outside: int = objects.size() - shown
+	if outside > 0:
+		var note := UI.label("%d outside the projector's area, hidden. They come back if the projector or camera is moved to cover them." % outside,
+			UI.FONT_SMALL, UI.TEXT_FAINT, true)
+		note.custom_minimum_size = Vector2(0, 0)
+		_object_box.add_child(note)
+	_object_count.text = "%d" % shown if shown > 0 else ""
+	_objects_empty.visible = shown == 0
 	if busy and _task_text.begins_with("Scanning"):
 		_objects_empty.text = "Scanning… the objects Gemini finds will appear here."
 	elif main._still == null:
@@ -994,7 +1016,7 @@ func edit_shape() -> void:
 	if locked:
 		_say("Outlines are locked. Unlock them (L) to adjust.", true)
 		return
-	main.camera_view.edit_shape(selected.camera)
+	main.camera_view.edit_shape(selected.get("clip", selected.camera))
 	main.camera_view.grab_focus()
 
 
@@ -1014,7 +1036,7 @@ func _on_shape_edited(points: PackedVector2Array) -> void:
 		return
 	_checkpoint("edit shape")
 	selected.camera = outline
-	selected.projector = main._camera_to_projector(outline)
+	main.map_object(selected)
 	_say("Outline updated.")
 	_changed()
 
@@ -1029,8 +1051,9 @@ func _add_object(label: String, camera_points: PackedVector2Array, layers := [])
 		_say("That shape is too small to use.", true)
 		return {}
 	_checkpoint("add object")
-	scene.add(label, outline, main._camera_to_projector(outline))
+	scene.add(label, outline, PackedVector2Array())
 	var o: Dictionary = scene.objects[-1]
+	main.map_object(o)
 	o.layers = layers
 	selected = o
 	selected_layer = layers[-1] if not layers.is_empty() else {}
@@ -1237,7 +1260,7 @@ func scan_scene() -> void:
 	if not await take_picture():
 		return
 	var token := _begin_task("Scanning the scene")
-	var result: Dictionary = await main.scanner.scan(main._still)
+	var result: Dictionary = await main.scanner.scan(main.gemini_image())
 	if not _end_task(token):
 		return
 	if not result.ok:
@@ -1253,7 +1276,9 @@ func scan_scene() -> void:
 	main.scene.objects = kept
 	main.scene.image_size = main._still.get_size()
 	for o in result.objects:
-		main.scene.add(o.label, o.outline, PackedVector2Array())
+		var outline: PackedVector2Array = main.to_camera_outline(o.outline)
+		if outline.size() >= 3:
+			main.scene.add(o.label, outline, PackedVector2Array())
 	main._remap_objects()
 	selected = {}
 	selected_layer = {}
@@ -1263,10 +1288,33 @@ func scan_scene() -> void:
 	_changed()
 
 
+## Asks Nano Banana for a more exact outline of the selected object, from the projector's area
+## only. Costs a paid request; no button yet.
+func refine_selected() -> void:
+	if busy or not _has(selected) or main._still == null:
+		return
+	var image: Image = main.gemini_image()
+	var shape: PackedVector2Array = selected.get("clip", selected.camera)
+	var outline: PackedVector2Array = main.area.view_points(shape) if main.area != null else shape
+	var token := _begin_task("Refining %s" % selected.label)
+	var result: Dictionary = await main.scanner.refine(image, selected.label, outline)
+	if not _end_task(token):
+		return
+	if not result.ok:
+		_say(result.error, true)
+		return
+	_checkpoint("refine")
+	selected.camera = main.to_camera_outline(result.outline)
+	main.map_object(selected)
+	_say("Outline of %s refined." % selected.label)
+	_changed()
+
+
 ## Lights the scene with the projector and takes a fresh picture. False if the camera failed.
 func take_picture() -> bool:
 	var ok: bool = await main.take_still()
 	if ok:
+		main._remap_objects()
 		set_still(main._still)
 		_refresh_objects()
 		_show_output()
@@ -1317,13 +1365,13 @@ func submit_prompt() -> void:
 			_say("Take a picture first, so Gemini can look for \"%s\"." % cmd.name, true)
 			return
 		_task_text = "Finding \"%s\" in the picture" % cmd.name
-		var found: Dictionary = await main.scanner.find_object(main._still, cmd.name)
+		var found: Dictionary = await main.scanner.find_object(main.gemini_image(), cmd.name)
 		if not _end_task(token):
 			return
 		if not found.ok:
 			_say(found.error, true)
 			return
-		var o := _add_object(found.label, found.outline, cmd.layers)
+		var o := _add_object(found.label, main.to_camera_outline(found.outline), cmd.layers)
 		if o.is_empty():
 			return
 		_prompt.text = ""

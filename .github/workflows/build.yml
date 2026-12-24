@@ -31,6 +31,7 @@ jobs:
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/scan_test.gd
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/effect_parse_test.gd
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/devices_test.gd
+          ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/area_test.gd
       - name: Effect render tests (software OpenGL)
         run: |
           sudo apt-get install -y -qq xvfb libgl1-mesa-dri > /dev/null

@@ -11,6 +11,7 @@
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_color_array.hpp>
+#include <godot_cpp/variant/packed_float64_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/rect2i.hpp>
@@ -74,6 +75,11 @@ public:
     bool load_calibration(const String& path);
     Ref<Image> calibration_coverage_image() const;
     Ref<Image> warp_camera_image_to_projector(const Ref<Image>& camera_image) const;
+    // Camera -> projector homography of the calibration (row-major 3x3, calibration camera
+    // pixels to projector pixels). Empty without a calibration.
+    PackedFloat64Array calibration_homography() const;
+    // Perspective warp of any image with a row-major 3x3 homography (source -> output pixels).
+    Ref<Image> warp_perspective(const Ref<Image>& image, const PackedFloat64Array& homography, const Vector2i& out_size) const;
     Vector2 camera_to_projector(const Vector2& camera_point) const;
 
     // Object outlines. Inputs and outputs are in camera image pixels unless the name says otherwise.

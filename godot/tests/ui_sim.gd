@@ -47,13 +47,12 @@ func _run() -> void:
 	_finish(ok and await _scan())
 
 
-## Scan with the fresh calibration: an object seen at the projection's corners in the camera
-## (known for the simulated camera) has to come out at the projector's corners.
+## Scan with the fresh calibration. Gemini only sees the projector's area, straightened, so an
+## object filling that picture has to come out at the projector's corners.
 func _scan() -> bool:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(main.scene_path))
-	var quad := [[150, 95], [1150, 70], [1185, 650], [105, 620]].map(
-		func(p): return [p[0] * 1000.0 / 1280.0, p[1] * 1000.0 / 720.0])
-	var answer := JSON.stringify([{"box_2d": [97, 82, 903, 926], "mask": quad, "label": "Wall"}])
+	var quad := [[0, 0], [1000, 0], [1000, 1000], [0, 1000]]
+	var answer := JSON.stringify([{"box_2d": [0, 0, 1000, 1000], "mask": quad, "label": "Wall"}])
 	main.scanner.transport = func(_r: Dictionary) -> Dictionary:
 		return {"result": 0, "code": 200, "body": JSON.stringify({"steps": [
 			{"type": "model_output", "content": [{"type": "text", "text": answer}]}]}).to_utf8_buffer()}

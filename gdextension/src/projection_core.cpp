@@ -313,6 +313,29 @@ Ref<Image> ProjectionCore::warp_camera_image_to_projector(const Ref<Image>& came
     return matToImage(calibration_.warpCameraToProjector(imageToMat(camera_image)));
 }
 
+PackedFloat64Array ProjectionCore::calibration_homography() const {
+    PackedFloat64Array out;
+    const cv::Mat& H = calibration_.homography();
+    if (!calibration_.isValid() || H.empty()) return out;
+    cv::Mat h;
+    H.convertTo(h, CV_64F);
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) out.push_back(h.at<double>(r, c));
+    return out;
+}
+
+Ref<Image> ProjectionCore::warp_perspective(const Ref<Image>& image, const PackedFloat64Array& homography,
+                                            const Vector2i& out_size) const {
+    if (image.is_null() || image->is_empty() || homography.size() != 9 || out_size.x <= 0 || out_size.y <= 0)
+        return Ref<Image>();
+    cv::Mat H(3, 3, CV_64F);
+    for (int i = 0; i < 9; ++i) H.at<double>(i / 3, i % 3) = homography[i];
+    cv::Mat out;
+    cv::warpPerspective(imageToMat(image), out, H, cv::Size(out_size.x, out_size.y), cv::INTER_CUBIC,
+                        cv::BORDER_CONSTANT, cv::Scalar::all(0));
+    return matToImage(out);
+}
+
 Vector2 ProjectionCore::camera_to_projector(const Vector2& p) const {
     const cv::Point2f q = calibration_.cameraToProjector({p.x, p.y});
     return Vector2(q.x, q.y);
@@ -381,6 +404,8 @@ void ProjectionCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("list_cameras"), &ProjectionCore::list_cameras);
     ClassDB::bind_method(D_METHOD("monitor_rects"), &ProjectionCore::monitor_rects);
     ClassDB::bind_method(D_METHOD("monitors"), &ProjectionCore::monitors);
+    ClassDB::bind_method(D_METHOD("calibration_homography"), &ProjectionCore::calibration_homography);
+    ClassDB::bind_method(D_METHOD("warp_perspective", "image", "homography", "out_size"), &ProjectionCore::warp_perspective);
     ClassDB::bind_method(D_METHOD("window_state", "native_handle"), &ProjectionCore::window_state);
     ClassDB::bind_method(D_METHOD("list_camera_devices"), &ProjectionCore::list_camera_devices);
     ClassDB::bind_method(D_METHOD("open_camera", "source", "width", "height"), &ProjectionCore::open_camera, DEFVAL(0), DEFVAL(0));

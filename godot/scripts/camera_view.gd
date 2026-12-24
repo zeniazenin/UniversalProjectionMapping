@@ -49,6 +49,11 @@ var corners: Array = []          # Vector2 camera pixels, TL TR BR BL
 var outline_color := Color(0.3, 0.9, 0.4)
 var placeholder := "No camera picture yet"
 var objects: Array[Dictionary] = []  # see SceneObjects; drawn from their "camera" outlines
+## Create mode shows the projectable area straightened (see ProjectableArea): the frame is
+## then the straightened picture, and image pixels map to it through `warp`. Everything
+## else (outlines, drafts, clicks) stays in camera pixels. Empty: no warp.
+var warp := PackedFloat64Array()
+var unwarp := PackedFloat64Array()
 var _texture: ImageTexture
 var _image_size := Vector2.ZERO
 var _drag := -1
@@ -142,7 +147,7 @@ func _draw() -> void:
 	# Hidden first, then normal, then hovered and selected on top.
 	var order := []
 	for i in objects.size():
-		if objects[i].camera.size() >= 3:
+		if _shape(objects[i]).size() >= 3 and not objects[i].get("outside", false):
 			order.append(i)
 	order.sort_custom(func(a, b): return _rank(a) < _rank(b))
 	for i in order:
@@ -162,8 +167,9 @@ func _rank(i: int) -> int:
 func _draw_object(i: int, r: Rect2) -> void:
 	var o := objects[i]
 	var pts := PackedVector2Array()
-	var top: Vector2 = o.camera[0]
-	for p: Vector2 in o.camera:
+	var shape := _shape(o)
+	var top: Vector2 = shape[0]
+	for p: Vector2 in shape:
 		pts.append(_to_view(p, r))
 		if p.y < top.y:
 			top = p
@@ -267,16 +273,27 @@ func _draw_hint(r: Rect2) -> void:
 
 # ---------------------------------------------------------------- coordinates
 
+## An object's outline as shown: cut to the projectable area when there is one.
+func _shape(o: Dictionary) -> PackedVector2Array:
+	return o.get("clip", o.camera)
+
+
 func _to_view(p: Vector2, r := Rect2()) -> Vector2:
 	if r.size == Vector2.ZERO:
 		r = _frame_rect()
+	if warp.size() == 9:
+		p = ProjectableArea.apply(warp, p)
 	return r.position + p * (r.size.x / _image_size.x)
 
 
+## View pixels -> image (camera) pixels, kept inside the frame: with a warp that is the
+## projectable area, so drawing and dragging can't leave it.
 func _to_image(p: Vector2) -> Vector2:
 	var r := _frame_rect()
-	var img := (p - r.position) / (r.size.x / _image_size.x)
-	return img.clamp(Vector2.ZERO, _image_size)
+	var img := ((p - r.position) / (r.size.x / _image_size.x)).clamp(Vector2.ZERO, _image_size)
+	if unwarp.size() == 9:
+		return ProjectableArea.apply(unwarp, img)
+	return img
 
 
 func _near_point(view_pos: Vector2) -> int:
@@ -295,7 +312,9 @@ func _find_snap(view_pos: Vector2) -> Vector2:
 	for i in objects.size():
 		if not objects[i].visible or (tool == Tool.EDIT and i == selected):
 			continue
-		for p: Vector2 in objects[i].camera:
+		if objects[i].get("outside", false):
+			continue
+		for p: Vector2 in _shape(objects[i]):
 			var d := _to_view(p).distance_to(view_pos)
 			if d < best_d:
 				best_d = d
@@ -313,9 +332,10 @@ func object_at(p: Vector2) -> int:
 	var best_area := INF
 	for i in objects.size():
 		var o := objects[i]
-		if o.camera.size() >= 3 and Geometry2D.is_point_in_polygon(p, o.camera):
-			var box := Rect2(o.camera[0], Vector2.ZERO)
-			for q: Vector2 in o.camera:
+		var shape := _shape(o)
+		if shape.size() >= 3 and not o.get("outside", false) and Geometry2D.is_point_in_polygon(p, shape):
+			var box := Rect2(shape[0], Vector2.ZERO)
+			for q: Vector2 in shape:
 				box = box.expand(q)
 			# Hidden objects can still be picked, but visible ones win.
 			var area := box.get_area() * (1.0 if o.visible else 100.0)
