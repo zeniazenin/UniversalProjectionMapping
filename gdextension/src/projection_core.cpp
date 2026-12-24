@@ -107,6 +107,12 @@ bool ProjectionCore::open_camera(const String& source, int width, int height) {
     return camera_.open(toStd(source), width, height);
 }
 
+PackedStringArray ProjectionCore::list_cameras() const {
+    PackedStringArray out;
+    for (const std::string& n : pm::listCameras()) out.push_back(String::utf8(n.c_str()));
+    return out;
+}
+
 void ProjectionCore::close_camera() {
     camera_.close();
     sim_ = false;
@@ -318,6 +324,7 @@ Ref<Image> ProjectionCore::render_outlines(const Array& outlines, const PackedCo
 }
 
 void ProjectionCore::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("list_cameras"), &ProjectionCore::list_cameras);
     ClassDB::bind_method(D_METHOD("open_camera", "source", "width", "height"), &ProjectionCore::open_camera, DEFVAL(0), DEFVAL(0));
     ClassDB::bind_method(D_METHOD("close_camera"), &ProjectionCore::close_camera);
     ClassDB::bind_method(D_METHOD("is_camera_open"), &ProjectionCore::is_camera_open);

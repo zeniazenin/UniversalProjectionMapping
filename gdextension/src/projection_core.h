@@ -11,6 +11,7 @@
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_color_array.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/rect2i.hpp>
 #include <godot_cpp/variant/string.hpp>
@@ -29,7 +30,8 @@ public:
     ProjectionCore();
     ~ProjectionCore() override;
 
-    // Camera
+    // Camera. list_cameras()[N] is the name of the local camera opened with source "N" (empty: none).
+    PackedStringArray list_cameras() const;
     bool open_camera(const String& source, int width, int height);
     void close_camera();
     bool is_camera_open() const;

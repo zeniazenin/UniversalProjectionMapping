@@ -10,13 +10,14 @@ func _init() -> void:
 	main.calibration_path = "user://test_calibration.pmcal"
 	main.settings_path = "user://test_settings.cfg"
 	main.scene_path = "user://test_scene.json"
+	main.preview_on_connect_step = false
 	root.add_child(main)
 	_run.call_deferred()
 
 
 func _run() -> void:
 	await process_frame
-	main.camera_source.text = "sim"
+	main.set_camera_source("sim")
 	main._on_connect()
 	print("after connect: step=%d status='%s'" % [main.step, main.status_label.text])
 	if main.step != 1:

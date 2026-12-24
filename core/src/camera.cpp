@@ -1,5 +1,6 @@
 #include "pm/camera.hpp"
 
+#include <opencv2/core/utils/logger.hpp>
 #include <opencv2/imgcodecs.hpp>
 
 #include <algorithm>
@@ -9,6 +10,20 @@
 #include <fstream>
 #include <iterator>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfobjects.h>
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mf.lib")
+#pragma comment(lib, "mfuuid.lib")
+#pragma comment(lib, "ole32.lib")
+#endif
 
 namespace pm {
 namespace {
@@ -22,11 +37,69 @@ bool isStillPath(const std::string& source) {
     return false;
 }
 
+#ifdef _WIN32
+std::string toUtf8(const wchar_t* w) {
+    if (!w) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string s(size_t(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+#endif
+
 }  // namespace
+
+std::vector<std::string> listCameras() {
+    std::vector<std::string> names;
+#ifdef _WIN32
+    // Same enumeration OpenCV's Media Foundation backend uses, so position N is camera index N.
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
+        IMFAttributes* attrs = nullptr;
+        if (SUCCEEDED(MFCreateAttributes(&attrs, 1)) &&
+            SUCCEEDED(attrs->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID))) {
+            IMFActivate** devices = nullptr;
+            UINT32 count = 0;
+            if (SUCCEEDED(MFEnumDeviceSources(attrs, &devices, &count))) {
+                for (UINT32 i = 0; i < count; ++i) {
+                    wchar_t* name = nullptr;
+                    UINT32 len = 0;
+                    std::string n;
+                    if (SUCCEEDED(devices[i]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME, &name, &len))) {
+                        n = toUtf8(name);
+                        CoTaskMemFree(name);
+                    }
+                    names.push_back(n.empty() ? "Camera " + std::to_string(i) : n);
+                    devices[i]->Release();
+                }
+                CoTaskMemFree(devices);
+            }
+        }
+        if (attrs) attrs->Release();
+        MFShutdown();
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+#else
+    // Linux: /dev/videoN with its driver name. Index N is /dev/videoN for OpenCV's V4L2 backend.
+    for (int i = 0; i < 16; ++i) {
+        const std::filesystem::path dev = "/dev/video" + std::to_string(i);
+        if (!std::filesystem::exists(dev)) continue;
+        std::ifstream f("/sys/class/video4linux/video" + std::to_string(i) + "/name");
+        std::string n;
+        std::getline(f, n);
+        while (names.size() < size_t(i)) names.push_back("");  // keep positions equal to indexes
+        names.push_back(n.empty() ? "Camera " + std::to_string(i) : n);
+    }
+#endif
+    return names;
+}
 
 Camera::~Camera() { close(); }
 
 bool Camera::open(const std::string& source, int width, int height) {
+    // OpenCV logs a warning per failed grab; the app reports failures itself.
+    cv::utils::logging::setLogLevel(cv::utils::logging::LOG_LEVEL_ERROR);
     close();
     {
         // Don't let a previous source's last frame or error show up as this one's.
@@ -89,13 +162,15 @@ void Camera::close() {
 }
 
 void Camera::loop() {
+    const uint64_t startId = frameId_;
     cv::Mat f;
     int failures = 0;
     while (running_) {
         if (!cap_.read(f) || f.empty()) {
             if (++failures > 100) {
                 std::lock_guard<std::mutex> lock(mutex_);
-                error_ = "Camera stopped sending frames";
+                error_ = frameId_ == startId ? "The camera opened but sends no picture. Another app may be using it: close it and pick the camera again."
+                                       : "Camera stopped sending frames";
                 running_ = false;
                 break;
             }

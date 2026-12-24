@@ -182,6 +182,7 @@ func _test_screen() -> void:
 	main.settings_path = "user://test_settings_scan.cfg"
 	main.scene_path = "user://test_scene_ui.json"
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(main.scene_path))
+	main.preview_on_connect_step = false
 	root.add_child(main)
 	await process_frame
 	var answer := {"result": 0, "code": 200, "body": _canned()}
@@ -190,7 +191,7 @@ func _test_screen() -> void:
 		await process_frame
 		return answer
 
-	main.camera_source.text = ProjectSettings.globalize_path(photo)
+	main.set_camera_source(ProjectSettings.globalize_path(photo))
 	main._on_connect()
 	check(main.step == main.Step.CONNECT and main.status_label.text.contains("can't be calibrated"), "an image file should not go to calibration")
 	main._on_scan_uncalibrated()

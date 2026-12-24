@@ -29,7 +29,8 @@ var step_labels: Array[Label] = []
 var panel: VBoxContainer
 var status_label: Label
 var screen_select: OptionButton
-var camera_source: LineEdit
+var camera_select: OptionButton
+var camera_url: LineEdit
 var pattern_delay: SpinBox
 var hint_icon: Label
 var hint_text: Label
@@ -48,6 +49,12 @@ var _cancel_capture := false
 var _source := "0"           # chosen camera
 var _screen := 0             # chosen projector screen, from 0
 var _open_source := ""       # what the open camera was opened with
+var _camera_names := PackedStringArray()  # local cameras; position N is source "N"
+var _last_camera_item := -1
+## Open the chosen camera as soon as the Connect step shows, for a live preview. Tests turn it off.
+var preview_on_connect_step := true
+const FILE_ITEM := "@file"
+const URL_ITEM := "@url"
 var _still: Image            # the still being scanned; freezes the preview
 var _use_calibration := true
 var _scan_busy := false
@@ -85,7 +92,13 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	if core == null or not core.is_camera_open():
+	if core == null:
+		return
+	if not core.is_camera_open():
+		if _open_source != "":
+			# The capture thread gave up (unplugged, or another app holds the camera).
+			_open_source = ""
+			_set_status(core.camera_error(), true)
 		return
 	_preview_accum += delta
 	if _still == null and _preview_accum >= 1.0 / 15.0:  # 15 fps preview is plenty and keeps the UI light
@@ -233,18 +246,112 @@ func _show_connect_step() -> void:
 	panel.add_child(screen_select)
 
 	var cam_label := Label.new()
-	cam_label.text = "Camera  (0, 1… for USB, an rtsp:// or http:// address, an image file, or \"sim\" to try it without hardware)"
-	cam_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cam_label.text = "Camera"
 	panel.add_child(cam_label)
-	camera_source = LineEdit.new()
-	camera_source.text = _source
-	camera_source.custom_minimum_size = Vector2(0, 44)
-	panel.add_child(camera_source)
+	var cam_row := HBoxContainer.new()
+	cam_row.add_theme_constant_override("separation", 8)
+	panel.add_child(cam_row)
+	camera_select = OptionButton.new()
+	camera_select.custom_minimum_size = Vector2(0, 44)
+	camera_select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	camera_select.clip_text = true
+	camera_select.item_selected.connect(_on_camera_item)
+	cam_row.add_child(camera_select)
+	var refresh := Button.new()
+	refresh.text = "↻"
+	refresh.tooltip_text = "Look for cameras again (after plugging one in)"
+	refresh.custom_minimum_size = Vector2(44, 44)
+	refresh.pressed.connect(func():
+		_camera_names = []
+		_fill_camera_list())
+	cam_row.add_child(refresh)
+	camera_url = LineEdit.new()
+	camera_url.placeholder_text = "rtsp://192.168.1.20:554/stream  or  http://…/video"
+	camera_url.custom_minimum_size = Vector2(0, 44)
+	camera_url.visible = false
+	camera_url.text_submitted.connect(func(t: String): _choose_source(t.strip_edges()))
+	panel.add_child(camera_url)
+	_fill_camera_list()
 
 	_button("Connect", true, _on_connect)
 	_button("Scan without calibrating", false, _on_scan_uncalibrated)
 	if core and core.has_calibration():
 		_button("Use saved calibration", false, func(): _show_result_step(core.calibration_info()))
+	if core and preview_on_connect_step and _source != "" and _source != URL_ITEM:
+		_open_camera(_source)  # live preview straight away
+
+
+## Rebuilds the camera dropdown: local cameras by name, then the other kinds of source.
+func _fill_camera_list() -> void:
+	if _camera_names.is_empty() and core:
+		_camera_names = core.list_cameras()
+	camera_select.clear()
+	for i in _camera_names.size():
+		if _camera_names[i] != "":
+			_add_camera_item(_camera_names[i], str(i))
+	if camera_select.item_count == 0:
+		_add_camera_item("No camera found  (plug one in, then ↻)", "")
+		camera_select.set_item_disabled(0, true)
+	_add_camera_item("Simulated camera  (no hardware)", "sim")
+	var custom := _source != "" and not _source.is_valid_int() and _source != "sim"
+	if custom:
+		_add_camera_item(("Image: " + _source.get_file()) if _is_still_file(_source) else ("Stream: " + _source), _source)
+	_add_camera_item("Image file…", FILE_ITEM)
+	_add_camera_item("Network stream (URL)…", URL_ITEM)
+	var want := _source
+	if _source.is_valid_int() and _source.to_int() >= _camera_names.size():
+		want = ""  # remembered camera isn't plugged in
+	for i in camera_select.item_count:
+		if camera_select.get_item_metadata(i) == want and not camera_select.is_item_disabled(i):
+			camera_select.select(i)
+			_last_camera_item = i
+			return
+	camera_select.select(-1)
+	_last_camera_item = -1
+
+
+func _add_camera_item(text: String, source: String) -> void:
+	camera_select.add_item(text)
+	camera_select.set_item_metadata(camera_select.item_count - 1, source)
+
+
+func _on_camera_item(index: int) -> void:
+	var source: String = camera_select.get_item_metadata(index)
+	camera_url.visible = source == URL_ITEM
+	if source == FILE_ITEM:
+		var dialog := FileDialog.new()
+		dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		dialog.access = FileDialog.ACCESS_FILESYSTEM
+		dialog.use_native_dialog = true
+		dialog.filters = PackedStringArray(["*.jpg, *.jpeg, *.png ; Photos"])
+		dialog.file_selected.connect(func(path: String): _choose_source(path))
+		dialog.canceled.connect(func(): camera_select.select(_last_camera_item))
+		add_child(dialog)
+		dialog.popup_centered_ratio(0.6)
+		return
+	if source == URL_ITEM:
+		camera_url.grab_focus()
+		_set_status("Type the camera's address and press Enter.")
+		return
+	_choose_source(source)
+
+
+## Switches to a camera source: remembers it and shows its live picture right away.
+func set_camera_source(source: String) -> void:
+	_choose_source(source, false)
+
+
+func _choose_source(source: String, open := true) -> void:
+	if source == "":
+		return
+	_source = source
+	settings.set_value("setup", "camera", _source)
+	settings.save(settings_path)
+	camera_url.visible = false
+	_fill_camera_list()
+	if open and core and _open_camera(_source):
+		var shown := camera_select.get_item_text(camera_select.selected) if camera_select.selected >= 0 else _source
+		_set_status("Showing %s." % shown)
 
 
 func _on_connect() -> void:
@@ -278,7 +385,8 @@ func _on_scan_uncalibrated() -> void:
 
 func _save_connection() -> void:
 	_screen = screen_select.get_selected_id()
-	_source = camera_source.text.strip_edges()
+	if camera_url.visible and camera_url.text.strip_edges() != "":
+		_source = camera_url.text.strip_edges()
 	settings.set_value("setup", "screen", _screen)
 	settings.set_value("setup", "camera", _source)
 	settings.save(settings_path)

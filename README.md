@@ -10,7 +10,7 @@ Design doc: see the project's "Projection mapping app: MVP design" document.
 
 **Milestone 1: automatic calibration.**
 
-- Connect a camera (USB index, `rtsp://` / `http://` stream, a `.jpg` / `.png` still, or `sim` for a simulated camera).
+- Connect a camera: pick it by name from the list (USB cameras are listed with their Windows names), or choose a network stream (`rtsp://` / `http://`), a `.jpg` / `.png` still, or the simulated camera. The live picture shows as soon as you pick one, and the choice is remembered.
 - Pick the projector's screen; the app opens a fullscreen output window there.
 - Camera placement guidance: the projector shows a white grid, the app finds it in the camera
   view and tells you to turn, tilt, move back or closer, fix focus or exposure.
@@ -39,7 +39,7 @@ and fill it in. Git ignores `.env`; never commit it.
 | `GEMINI_API_KEY` | Needed for scene scan. Get one at <https://aistudio.google.com/apikey>. |
 | `GEMINI_VISION_MODEL` | Finds the objects. Default `gemini-helium`. |
 | `GEMINI_IMAGE_MODEL` | Refines outlines. Default `gemini-nano-banana-3` (paid tier only). |
-| `CAMERA_SOURCE` | Camera selected at startup. |
+| `CAMERA_SOURCE` | Camera selected at startup, overriding the remembered choice: `0`, `1`… (position in the camera list), a stream URL, an image path or `sim`. Leave empty to use the list. |
 | `PROJECTOR_SCREEN` | Projector screen selected at startup, 1 = first screen. |
 
 Blank settings fall back to environment variables of the same name, then to the default.
@@ -95,7 +95,7 @@ scan, copy `.env.example` beside it to `.env` and fill in your Gemini key.
 
 ## Try it without hardware
 
-Type `sim` as the camera. The projector output is fed through a virtual camera with
+Pick **Simulated camera** in the camera list. The projector output is fed through a virtual camera with
 perspective, ambient light and noise, so the whole wizard runs on one screen.
 
 ## Tests

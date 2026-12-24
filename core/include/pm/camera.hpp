@@ -14,8 +14,13 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace pm {
+
+// Names of the local cameras; position N is the camera opened with source "N".
+// An empty name marks an index with no camera (Linux, gaps in /dev/videoN).
+std::vector<std::string> listCameras();
 
 class Camera {
 public:
