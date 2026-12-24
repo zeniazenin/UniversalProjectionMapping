@@ -237,7 +237,7 @@ func _show_connect_step() -> void:
 	screen_select = OptionButton.new()
 	screen_select.custom_minimum_size = Vector2(0, 44)
 	for i in DisplayServer.get_screen_count():
-		var sz := DisplayServer.screen_get_size(i)
+		var sz := _native_size(i)
 		screen_select.add_item("Screen %d  (%d × %d)%s" % [i + 1, sz.x, sz.y,
 			"  · this window" if i == DisplayServer.window_get_current_screen() else ""], i)
 	if screen_select.item_count == 0:
@@ -369,7 +369,7 @@ func _on_connect() -> void:
 	if not _open_camera(_source):
 		return
 	core.set_auto_exposure(true)
-	projector.show_on_screen(screen)
+	_show_projector(screen)
 	_set_status("Connected. Projector is %d × %d." % [projector.resolution().x, projector.resolution().y])
 	_show_place_step()
 
@@ -403,6 +403,28 @@ func _open_camera(source: String) -> bool:
 		return false
 	_open_source = source
 	return true
+
+
+func _show_projector(screen: int) -> void:
+	projector.native_size = _native_size(screen)
+	projector.show_on_screen(screen)
+
+
+## A screen's real pixel size. Godot scales screen sizes by the main screen's DPI on
+## Windows, so a 1080p projector next to a 200% laptop panel shows up as 3840 × 2160.
+func _native_size(screen: int) -> Vector2i:
+	var g := DisplayServer.screen_get_size(screen)
+	var g_pos := DisplayServer.screen_get_position(screen)
+	if core == null or g.x <= 0 or g.y <= 0:
+		return g
+	for r: Rect2i in core.monitor_rects():
+		var k := float(g.x) / r.size.x
+		if k < 1.0 or absf(float(g.y) / r.size.y - k) > 0.01:
+			continue
+		if Vector2(g_pos).distance_to(Vector2(r.position) * k) <= 4.0:
+			return r.size
+	return g
+
 
 
 static func _is_still_file(source: String) -> bool:
@@ -567,7 +589,7 @@ func _start_scan_step(use_calibration: bool) -> void:
 	var screen := _screen
 	if not projector.visible and DisplayServer.get_screen_count() > 1 and screen < DisplayServer.get_screen_count() \
 			and screen != DisplayServer.window_get_current_screen():
-		projector.show_on_screen(screen)
+		_show_projector(screen)
 	core.set_auto_exposure(true)
 	_show_scan_step()
 

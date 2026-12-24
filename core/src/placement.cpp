@@ -51,7 +51,20 @@ PlacementReport analyzePlacement(const cv::Mat& cameraFrame, const cv::Mat& ambi
     }
     cv::Mat work = gray;
     cv::Mat amb = toGray8(ambient);
-    if (!amb.empty() && amb.size() == gray.size()) cv::subtract(gray, amb, work);
+    const bool haveAmbient = !amb.empty() && amb.size() == gray.size();
+    if (haveAmbient) {
+        cv::subtract(gray, amb, work);
+        // Showing the grid instead of black must brighten something. If almost nothing
+        // changed, the projector isn't showing our window (wrong screen, wrong input).
+        cv::Mat changed;
+        cv::absdiff(gray, amb, changed);
+        if (cv::countNonZero(changed > 40) < int(gray.total() / 200)) {
+            r.hints.push_back({HintKind::NotFound,
+                               "The projector isn't showing the grid. Check the projector screen selection "
+                               "and that the projector's input is set to this computer."});
+            return r;
+        }
+    }
 
     cv::Mat blurred, mask;
     cv::GaussianBlur(work, blurred, cv::Size(5, 5), 0);

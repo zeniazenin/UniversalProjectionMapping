@@ -120,4 +120,5 @@ homography RMS 0.5 px, 100% coverage, about 0.2 s to decode and build the map.
 - Bluetooth can't carry live video. Use USB, a Wi-Fi IP camera (RTSP), or a phone webcam app
   (for example, an `http://<phone-ip>:8080/video` MJPEG stream).
 - Wi-Fi cameras lag. If calibration comes out noisy, raise **Pattern delay** to 600–1000 ms.
+- The projector must be a separate screen: press Win+P and choose **Extend**, and set the projector's input to HDMI. The Connect step lists screens with their real resolution, even when the laptop screen uses display scaling.
 - Calibrate in a dim room. Lock the camera's autofocus if its software allows.

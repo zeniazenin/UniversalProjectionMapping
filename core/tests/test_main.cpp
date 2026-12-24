@@ -217,6 +217,15 @@ static void testPlacement() {
     cv::Mat dark(cam, CV_8U, cv::Scalar(15));
     r = pm::analyzePlacement(dark);
     CHECK(hasHint(r, pm::HintKind::NotFound), "expected NotFound, got '%s'", r.hints[0].text.c_str());
+
+    // Projector not showing our window: the "grid" frame equals the "black" frame.
+    cv::Mat desktop = good.capture(cv::Mat(proj, CV_8U, cv::Scalar(200)));
+    r = pm::analyzePlacement(desktop, desktop);
+    CHECK(hasHint(r, pm::HintKind::NotFound) && r.hints[0].text.find("isn't showing the grid") != std::string::npos,
+          "expected the not-showing hint, got '%s'", r.hints[0].text.c_str());
+    // With a real black reference the grid is still found.
+    r = pm::analyzePlacement(good.capture(pattern), good.capture(cv::Mat::zeros(proj, CV_8U)));
+    CHECK(r.ready, "expected ready with ambient, got '%s'", r.hints[0].text.c_str());
 }
 
 static void testOutlines() {

@@ -32,6 +32,10 @@ public:
 
     // Camera. list_cameras()[N] is the name of the local camera opened with source "N" (empty: none).
     PackedStringArray list_cameras() const;
+
+    // Monitors in real desktop pixels (Rect2i), OS order. Godot's own screen sizes can be scaled.
+    Array monitor_rects() const;
+
     bool open_camera(const String& source, int width, int height);
     void close_camera();
     bool is_camera_open() const;

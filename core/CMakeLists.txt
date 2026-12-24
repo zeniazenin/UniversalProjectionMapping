@@ -10,6 +10,7 @@ find_package(OpenCV REQUIRED COMPONENTS core imgproc calib3d videoio imgcodecs)
 add_library(pm_core STATIC
     src/graycode.cpp
     src/calibration.cpp
+    src/display.cpp
     src/placement.cpp
     src/camera.cpp
     src/outline.cpp

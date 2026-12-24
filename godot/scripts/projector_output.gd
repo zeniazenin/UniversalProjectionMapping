@@ -7,6 +7,10 @@ extends Window
 ## Emitted whenever the projected content changes (null = black). Used by the simulated camera.
 signal image_shown(image: Image)
 
+## Real pixel size of the screen when it differs from what Godot reports (DPI scaling).
+## Images are made at this size and stretched over the window; Windows then scales the
+## window back down, so each image pixel lands on one projector pixel.
+var native_size := Vector2i.ZERO
 var _rect: TextureRect
 var _texture: ImageTexture
 
@@ -29,18 +33,27 @@ func _init() -> void:
 	add_child(_rect)
 
 
-## Move to a screen and go fullscreen there.
+## Cover a whole screen with a borderless window.
+##
+## Deliberately not Window.MODE_FULLSCREEN: on Windows, switching a second window to
+## fullscreen leaves it hidden (seen with Godot 4.5 on a laptop panel + HDMI projector), so
+## the projector kept showing the desktop. A borderless, always-on-top window at the
+## screen's exact rectangle looks the same and does show.
 func show_on_screen(screen: int) -> void:
+	if mode != Window.MODE_WINDOWED:
+		mode = Window.MODE_WINDOWED
+	always_on_top = true
 	current_screen = screen
 	position = DisplayServer.screen_get_position(screen)
 	size = DisplayServer.screen_get_size(screen)
 	if not visible:
 		show()
-	mode = Window.MODE_FULLSCREEN
 
 
 ## Native resolution of the screen this window is on.
 func resolution() -> Vector2i:
+	if native_size.x >= 64 and native_size.y >= 64:
+		return native_size
 	var r := DisplayServer.screen_get_size(current_screen)
 	if r.x < 64 or r.y < 64:  # headless, or the screen isn't reported yet
 		r = Vector2i(1920, 1080)
