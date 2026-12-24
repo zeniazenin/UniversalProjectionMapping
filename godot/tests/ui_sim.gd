@@ -10,6 +10,7 @@ func _init() -> void:
 	main.calibration_path = "user://test_calibration.pmcal"
 	main.settings_path = "user://test_settings.cfg"
 	main.scene_path = "user://test_scene.json"
+	main.still_path = "user://test_still.png"
 	main.preview_on_connect_step = false
 	root.add_child(main)
 	_run.call_deferred()

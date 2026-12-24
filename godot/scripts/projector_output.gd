@@ -69,7 +69,20 @@ func show_image(image: Image) -> void:
 	else:
 		_texture.update(image)
 	_rect.texture = _texture
+	_rect.modulate = Color.WHITE
 	image_shown.emit(image)
+
+
+## Shows a live texture, such as the mapping renderer's output, dimmed by `brightness` (0-1).
+## The simulated camera isn't fed from here; the mapping editor does that.
+func show_texture(texture: Texture2D, brightness := 1.0) -> void:
+	_rect.texture = texture
+	set_brightness(brightness)
+
+
+func set_brightness(brightness: float) -> void:
+	var b := clampf(brightness, 0.0, 1.0)
+	_rect.modulate = Color(b, b, b)
 
 
 func show_black() -> void:

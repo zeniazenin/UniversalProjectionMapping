@@ -5,10 +5,13 @@ extends RefCounted
 const VERSION := 1
 
 ## Each: {"label": String, "color": Color, "visible": bool,
-##        "camera": PackedVector2Array (still pixels), "projector": PackedVector2Array}
+##        "camera": PackedVector2Array (still pixels), "projector": PackedVector2Array,
+##        "layers": Array of effect layers, see EffectCatalog}
 var objects: Array[Dictionary] = []
 var image_size := Vector2i.ZERO
 var projector_size := Vector2i.ZERO
+## Show settings saved with the objects.
+var brightness := 1.0
 
 
 func clear() -> void:
@@ -25,7 +28,8 @@ func add(label: String, camera: PackedVector2Array, projector: PackedVector2Arra
 	while used.has(color.to_html(false)):
 		n += 1
 		color = Color.from_hsv(fposmod(0.55 + n * 0.618034, 1.0), 0.75, 1.0)
-	objects.append({"label": label, "color": color, "visible": true, "camera": camera, "projector": projector})
+	objects.append({"label": label, "color": color, "visible": true, "camera": camera, "projector": projector,
+		"layers": []})
 
 
 ## Outlines of the visible objects as the projector should show them.
@@ -44,7 +48,8 @@ func save(path: String) -> Error:
 	for o in objects:
 		list.append({
 			"label": o.label, "color": o.color.to_html(false), "visible": o.visible,
-			"camera": _pack(o.camera), "projector": _pack(o.projector)})
+			"camera": _pack(o.camera), "projector": _pack(o.projector),
+			"layers": o.get("layers", []).map(EffectCatalog.layer_to_json)})
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	if f == null:
 		return FileAccess.get_open_error()
@@ -52,6 +57,7 @@ func save(path: String) -> Error:
 		"version": VERSION,
 		"image_size": [image_size.x, image_size.y],
 		"projector_size": [projector_size.x, projector_size.y],
+		"brightness": brightness,
 		"objects": list}, "\t"))
 	return f.get_error()
 
@@ -75,12 +81,20 @@ func load_file(path: String) -> bool:
 		var projector := _unpack(o.get("projector"))
 		if projector.size() < 3:
 			continue
+		var layers := []
+		for l in o.get("layers") if o.get("layers") is Array else []:
+			var layer := EffectCatalog.clean_layer(l)
+			if not layer.is_empty():
+				layers.append(layer)
 		list.append({
 			"label": str(o.get("label", "Object")), "color": Color.from_string(str(o.get("color", "")), Color.WHITE),
-			"visible": bool(o.get("visible", true)), "camera": _unpack(o.get("camera")), "projector": projector})
+			"visible": bool(o.get("visible", true)), "camera": _unpack(o.get("camera")), "projector": projector,
+			"layers": layers})
 	objects = list
 	image_size = Vector2i(img[0])
 	projector_size = Vector2i(proj[0])
+	var b = d.get("brightness", 1.0)
+	brightness = clampf(float(b), 0.0, 1.0) if (b is float or b is int) else 1.0
 	return true
 
 

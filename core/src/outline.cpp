@@ -112,4 +112,29 @@ cv::Mat renderOutlines(const std::vector<Outline>& outlines, const std::vector<c
     return img;
 }
 
+cv::Mat edgeDistance(const Outline& outline, int maxSide, cv::Rect* box, double* maxDistance) {
+    if (outline.size() < 3) return cv::Mat();
+    const cv::Rect r = cv::boundingRect(outline);
+    if (r.width < 1 || r.height < 1) return cv::Mat();
+    const double scale = std::min(1.0, double(std::max(8, maxSide)) / std::max(r.width, r.height));
+    const cv::Size size(std::max(1, int(std::lround(r.width * scale))), std::max(1, int(std::lround(r.height * scale))));
+    // One pixel of black around the shape so the edge always counts as outside.
+    cv::Mat mask = cv::Mat::zeros(size + cv::Size(2, 2), CV_8U);
+    std::vector<cv::Point> pts;
+    pts.reserve(outline.size());
+    for (const auto& p : outline)
+        pts.emplace_back(int(std::lround((p.x - r.x) * scale)) + 1, int(std::lround((p.y - r.y) * scale)) + 1);
+    cv::fillPoly(mask, std::vector<std::vector<cv::Point>>{pts}, cv::Scalar(255));
+    cv::Mat dist;
+    cv::distanceTransform(mask, dist, cv::DIST_L2, cv::DIST_MASK_PRECISE);
+    dist = dist(cv::Rect(1, 1, size.width, size.height)).clone();
+    double maxV = 0;
+    cv::minMaxLoc(dist, nullptr, &maxV);
+    cv::Mat out;
+    dist.convertTo(out, CV_8U, maxV > 0 ? 255.0 / maxV : 0.0);
+    if (box) *box = r;
+    if (maxDistance) *maxDistance = maxV / scale;
+    return out;
+}
+
 }  // namespace pm

@@ -27,7 +27,25 @@ Design doc: see the project's "Projection mapping app: MVP design" document.
 - **Scan without calibrating** on the first screen tries this with a webcam or a photo. Outlines
   are then stretched over the projector rather than aligned to the real objects.
 
-Next: M3 effects library.
+**Milestone 3: mapping editor.**
+
+- **Open mapping editor** (from the result or scan step) shows the still with the objects, the
+  object list on the left and the effect panel on the right. The projector shows the show live,
+  at its real resolution.
+- Choose what to work on three ways: click an object on the still, **draw** a new one (click to
+  place points, drag to move, right-click to delete, double-click or Enter to close; or draw
+  freehand), or **describe** it ("the vase on the left shelf") and Gemini finds it in the still.
+- 12 effects, each its own shader in `godot/effects/`: outline trace, fill and pulse, spotlight,
+  wipe reveal, fire, melt, zoom pop, glitch, water ripple, smoke dissolve, growing vines and
+  collapsing bricks. Each has colour, speed, strength and 2–3 settings of its own; every change
+  shows on the projector at once.
+- Stack several effects on one object; reorder, mute or delete them.
+- **Describe the effect** in words ("melt it slowly in deep blue with a glowing outline") and
+  Gemini picks the effects and settings; you can still adjust them.
+- Play/pause, brightness, **B** for blackout, save and load named shows. Changes are saved as
+  you go and come back on the next start.
+
+Next: galvo laser output, Android.
 
 ## Settings (`.env`)
 
@@ -53,7 +71,8 @@ Google not to store it (`store: false`).
 | --- | --- |
 | `core/` | C++17 vision library on OpenCV, no Godot dependency. Camera capture, Gray code, calibration map, placement analysis. Object outlines. Unit tests with a simulated projector and camera. |
 | `gdextension/` | `ProjectionCore` Godot class wrapping the core. |
-| `godot/` | Godot 4.5 app: setup wizard, camera preview, scene scan, projector output window. |
+| `godot/` | Godot 4.5 app: setup wizard, camera preview, scene scan, mapping editor, projector output window. |
+| `godot/effects/` | One shader per effect, plus `common.gdshaderinc`. The list the editor and Gemini see is in `scripts/effect_catalog.gd`. |
 | `.github/workflows/build.yml` | CI: Linux tests and end-to-end run, Windows build packaged as an artifact. |
 
 ## Run on Windows
@@ -108,6 +127,10 @@ godot --headless --path godot --import
 godot --headless --path godot --script res://tests/e2e_sim.gd
 godot --headless --path godot --script res://tests/ui_sim.gd
 godot --headless --path godot --script res://tests/scan_test.gd   # scene scan with canned answers
+godot --headless --path godot --script res://tests/effect_parse_test.gd   # describe-effect answers
+# these render, so they need a GPU (or xvfb + Mesa):
+godot --path godot --script res://tests/effects_test.gd    # every effect stays inside its object
+godot --path godot --script res://tests/mapping_test.gd    # editor end to end with the simulated camera
 # one real scan; needs a key, uses the network and may cost money:
 godot --headless --path godot --script res://tests/live_scan.gd -- photo.jpg --refine
 ```

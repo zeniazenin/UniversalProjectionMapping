@@ -317,6 +317,18 @@ double ProjectionCore::outline_overlap(const PackedVector2Array& a, const Packed
     return pm::outlineOverlap(toOutline(a), toOutline(b), toSize(image_size));
 }
 
+Dictionary ProjectionCore::edge_distance(const PackedVector2Array& outline, int max_side) const {
+    Dictionary out;
+    cv::Rect box;
+    double maxDistance = 0;
+    cv::Mat d = pm::edgeDistance(toOutline(outline), max_side, &box, &maxDistance);
+    if (d.empty()) return out;
+    out["image"] = matToImage(d);
+    out["box"] = Rect2i(box.x, box.y, box.width, box.height);
+    out["max_distance"] = maxDistance;
+    return out;
+}
+
 Ref<Image> ProjectionCore::render_outlines(const Array& outlines, const PackedColorArray& colors, const Vector2i& size,
                                            int thickness) const {
     if (size.x < 1 || size.y < 1) return Ref<Image>();
@@ -362,6 +374,7 @@ void ProjectionCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("camera_to_projector", "camera_point"), &ProjectionCore::camera_to_projector);
 
     ClassDB::bind_method(D_METHOD("mask_to_outline", "mask", "box", "image_size"), &ProjectionCore::mask_to_outline);
+    ClassDB::bind_method(D_METHOD("edge_distance", "outline", "max_side"), &ProjectionCore::edge_distance, DEFVAL(512));
     ClassDB::bind_method(D_METHOD("polygon_to_outline", "polygon", "image_size"), &ProjectionCore::polygon_to_outline);
     ClassDB::bind_method(D_METHOD("outline_to_projector", "outline", "image_size", "projector_size"), &ProjectionCore::outline_to_projector);
     ClassDB::bind_method(D_METHOD("outline_overlap", "a", "b", "image_size"), &ProjectionCore::outline_overlap);

@@ -26,6 +26,9 @@ const SCAN_PROMPT := """Give the segmentation masks for every distinct physical 
 Skip people, the camera's own shadow and anything too small to project onto. List each object once, largest first, at most %d.
 Output a JSON list of segmentation masks where each entry contains the 2D bounding box in the key "box_2d" as [ymin, xmin, ymax, xmax] normalized to 0-1000, the segmentation mask in key "mask" as a polygon of [x,y] coordinates normalized to 0-1000 that follows the object's visible edge closely, and the text label in the key "label". Use short descriptive labels."""
 
+const FIND_PROMPT := """Find this one object in the image: "%s".
+Output a JSON list with one segmentation mask for it, where the entry contains the 2D bounding box in the key "box_2d" as [ymin, xmin, ymax, xmax] normalized to 0-1000, the segmentation mask in key "mask" as a polygon of [x,y] coordinates normalized to 0-1000 that follows the object's visible edge closely, and a short descriptive label in the key "label". If several match, pick the one that fits the description best. If it is not in the image, output an empty list."""
+
 const REFINE_PROMPT := """Segment and extract only the %s onto a transparent background. It is the one inside the box from x=%d, y=%d to x=%d, y=%d, where the image spans 0-1000 in both directions.
 Keep the object at its original canvas position, scale, lighting, and edge detail. Remove all other objects, shadows, and background."""
 
@@ -97,6 +100,27 @@ func scan(image: Image) -> Dictionary:
 	return {"ok": true, "objects": objects}
 
 
+## Finds one object from a description ("the vase on the left shelf").
+## Returns {"ok": true, "label": String, "outline": PackedVector2Array} in `image` pixels, or {"ok": false, "error"}.
+func find_object(image: Image, description: String) -> Dictionary:
+	var reply := await _send(find_request(image, description))
+	if not reply.ok:
+		return reply
+	var parsed := parse_scan(reply.text)
+	if not parsed.ok:
+		return _error("Gemini couldn't find \"%s\" in the still. Try describing it differently." % description)
+	var item: Dictionary = parsed.items[0]
+	var outline := item_outline(item, image.get_size())
+	if outline.size() < 3:
+		return _error("Gemini found \"%s\" but its outline was unusable. Try again." % description)
+	return {"ok": true, "label": item.label, "outline": outline}
+
+
+## Sends any Interactions API body; returns read_reply()'s result.
+func send(body: Dictionary) -> Dictionary:
+	return await _send(body)
+
+
 ## Returns {"ok": true, "outline": PackedVector2Array} in `image` pixels, or {"ok": false, "error"}.
 func refine(image: Image, label: String, outline: PackedVector2Array) -> Dictionary:
 	var canvas := ratio_canvas(image.get_size())
@@ -121,6 +145,12 @@ static func scan_request(image: Image) -> Dictionary:
 		"response_format": {"type": "text", "mime_type": "application/json", "schema": SCAN_SCHEMA},
 		"generation_config": {"thinking_level": "high"},
 	}
+
+
+static func find_request(image: Image, description: String) -> Dictionary:
+	var body := scan_request(image)
+	body.input[0].text = FIND_PROMPT % description.replace("\"", "'")
+	return body
 
 
 static func refine_request(image: Image, label: String, outline: PackedVector2Array, canvas: Dictionary) -> Dictionary:

@@ -29,6 +29,13 @@ jobs:
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/e2e_sim.gd
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/ui_sim.gd
           ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/scan_test.gd
+          ./Godot_v4.5-stable_linux.x86_64 --headless --path godot --script res://tests/effect_parse_test.gd
+      - name: Effect render tests (software OpenGL)
+        run: |
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri > /dev/null
+          export LIBGL_ALWAYS_SOFTWARE=1
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./Godot_v4.5-stable_linux.x86_64 --rendering-driver opengl3 --path godot --script res://tests/effects_test.gd
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./Godot_v4.5-stable_linux.x86_64 --rendering-driver opengl3 --path godot --script res://tests/mapping_test.gd
 
   windows:
     runs-on: windows-2022

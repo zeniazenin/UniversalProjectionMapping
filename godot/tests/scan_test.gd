@@ -181,6 +181,7 @@ func _test_screen() -> void:
 	main.calibration_path = "user://test_none.pmcal"
 	main.settings_path = "user://test_settings_scan.cfg"
 	main.scene_path = "user://test_scene_ui.json"
+	main.still_path = "user://test_still_scan.png"
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(main.scene_path))
 	main.preview_on_connect_step = false
 	root.add_child(main)

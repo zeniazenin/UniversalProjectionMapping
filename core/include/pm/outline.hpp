@@ -38,4 +38,9 @@ double outlineOverlap(const Outline& a, const Outline& b, cv::Size imageSize);
 cv::Mat renderOutlines(const std::vector<Outline>& outlines, const std::vector<cv::Scalar>& colors, cv::Size size,
                        int thickness);
 
+// Distance from each pixel inside an outline to its edge, for effects that follow the shape.
+// Covers the outline's bounding box (returned in `box`), scaled so its long side is at most
+// maxSide. 8-bit: 255 is the largest distance, which is returned in `maxDistance` (outline pixels).
+cv::Mat edgeDistance(const Outline& outline, int maxSide, cv::Rect* box, double* maxDistance);
+
 }  // namespace pm

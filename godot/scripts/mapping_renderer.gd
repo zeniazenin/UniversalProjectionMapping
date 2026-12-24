@@ -1,0 +1,147 @@
+## Renders the show: every effect layer of every object, at the projector's real resolution.
+##
+## Each layer is a Polygon2D holding the object's projector outline with the effect's shader,
+## so effects stay inside their object. Layers draw in list order, the first at the bottom.
+## The texture is shown live on the projector window by ProjectorOutput.show_texture().
+class_name MappingRenderer
+extends SubViewport
+
+var playing := true
+var show_time := 0.0
+## Outline of one object drawn on top, so you can see which one you're editing. Empty = none.
+var highlight := PackedVector2Array()
+
+var core: Object  # ProjectionCore, for the edge distance fields
+var _scene_texture: Texture2D
+var _background: ColorRect
+var _layers: Node2D
+var _highlight: Line2D
+var _materials: Array[ShaderMaterial] = []
+var _pairs := []  # [layer Dictionary, ShaderMaterial]; matched by identity, as equal layers can exist
+var _edges := {}     # outline hash -> {"texture", "box", "max_distance"}
+
+
+func _init() -> void:
+	disable_3d = true
+	transparent_bg = false
+	render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_background = ColorRect.new()
+	_background.color = Color.BLACK
+	add_child(_background)
+	_layers = Node2D.new()
+	add_child(_layers)
+	_highlight = Line2D.new()
+	_highlight.width = 3.0
+	_highlight.default_color = Color(1, 1, 1, 0.9)
+	_highlight.closed = true
+	add_child(_highlight)
+
+
+func set_projector_size(projector_size: Vector2i) -> void:
+	size = projector_size
+	_background.size = Vector2(projector_size)
+
+
+## The camera still warped to the projector's view; effects that move the object's own
+## picture read it. Without one they use mid grey.
+func set_scene_image(image: Image) -> void:
+	if image == null:
+		image = Image.create(8, 8, false, Image.FORMAT_RGB8)
+		image.fill(Color(0.5, 0.5, 0.5))
+	_scene_texture = ImageTexture.create_from_image(image)
+	for m in _materials:
+		m.set_shader_parameter("scene_tex", _scene_texture)
+
+
+## Rebuilds every layer node from the objects (see SceneObjects; each may hold "layers").
+func rebuild(objects: Array[Dictionary]) -> void:
+	for c in _layers.get_children():
+		_layers.remove_child(c)
+		c.queue_free()
+	_materials.clear()
+	_pairs.clear()
+	if _scene_texture == null:
+		set_scene_image(null)
+	for o in objects:
+		if not o.get("visible", true) or o.projector.size() < 3:
+			continue
+		var edge := _edge_for(o.projector)
+		if edge.is_empty():
+			continue
+		for layer: Dictionary in o.get("layers", []):
+			if layer.muted:
+				continue
+			var shader := EffectCatalog.shader(layer.effect)
+			if shader == null:
+				continue
+			var mat := ShaderMaterial.new()
+			mat.shader = shader
+			mat.set_shader_parameter("scene_tex", _scene_texture)
+			mat.set_shader_parameter("edge_tex", edge.texture)
+			var box: Rect2i = edge.box
+			mat.set_shader_parameter("bbox", Vector4(box.position.x, box.position.y, box.size.x, box.size.y))
+			mat.set_shader_parameter("edge_max", edge.max_distance)
+			mat.set_shader_parameter("proj_size", Vector2(size))
+			mat.set_shader_parameter("t", show_time)
+			_materials.append(mat)
+			_pairs.append([layer, mat])
+			apply_layer(layer)
+			var poly := Polygon2D.new()
+			poly.polygon = o.projector
+			poly.material = mat
+			_layers.add_child(poly)
+	_update_highlight()
+
+
+## Pushes one layer's current settings to its shader, for live editing without a rebuild.
+func apply_layer(layer: Dictionary) -> void:
+	var mat: ShaderMaterial = null
+	for pair in _pairs:
+		if is_same(pair[0], layer):
+			mat = pair[1]
+	if mat == null:
+		return
+	mat.set_shader_parameter("speed", layer.speed)
+	mat.set_shader_parameter("level", layer.level)
+	mat.set_shader_parameter("color", layer.color)
+	for id in layer.params:
+		mat.set_shader_parameter(id, layer.params[id])
+
+
+func set_highlight(outline: PackedVector2Array) -> void:
+	highlight = outline
+	_update_highlight()
+
+
+func layer_count() -> int:
+	return _materials.size()
+
+
+## The current frame. Only for tests and the simulated camera: it reads back from the GPU.
+func grab_image() -> Image:
+	return get_texture().get_image()
+
+
+func _update_highlight() -> void:
+	_highlight.points = highlight
+	_highlight.visible = highlight.size() >= 3
+
+
+func _process(delta: float) -> void:
+	if playing:
+		show_time += delta
+	for m in _materials:
+		m.set_shader_parameter("t", show_time)
+
+
+func _edge_for(outline: PackedVector2Array) -> Dictionary:
+	var key := hash(outline)
+	if not _edges.has(key):
+		if core == null:
+			return {}
+		var d: Dictionary = core.edge_distance(outline, 512)
+		if d.is_empty():
+			return {}
+		_edges[key] = {"texture": ImageTexture.create_from_image(d.image), "box": d.box,
+			"max_distance": maxf(1.0, d.max_distance)}
+	return _edges[key]
