@@ -138,4 +138,40 @@ cv::Mat edgeDistance(const Outline& outline, int maxSide, cv::Rect* box, double*
     return out;
 }
 
+cv::Mat outsideDistance(const Outline& outline, int margin, int maxSide, cv::Rect* box, double* maxDistance) {
+    if (outline.size() < 3) return cv::Mat();
+    cv::Rect r = cv::boundingRect(outline);
+    if (r.width < 1 || r.height < 1) return cv::Mat();
+    margin = std::max(1, margin);
+    r = cv::Rect(r.x - margin, r.y - margin, r.width + 2 * margin, r.height + 2 * margin);
+    const double scale = std::min(1.0, double(std::max(8, maxSide)) / std::max(r.width, r.height));
+    const cv::Size size(std::max(1, int(std::lround(r.width * scale))), std::max(1, int(std::lround(r.height * scale))));
+    cv::Mat outside(size, CV_8U, cv::Scalar(255));
+    std::vector<cv::Point> pts;
+    pts.reserve(outline.size());
+    for (const auto& p : outline) pts.emplace_back(int(std::lround((p.x - r.x) * scale)), int(std::lround((p.y - r.y) * scale)));
+    cv::fillPoly(outside, std::vector<std::vector<cv::Point>>{pts}, cv::Scalar(0));
+    cv::Mat dist;
+    cv::distanceTransform(outside, dist, cv::DIST_L2, cv::DIST_MASK_PRECISE);
+    double maxV = 0;
+    cv::minMaxLoc(dist, nullptr, &maxV);
+    maxV = std::max(maxV, 1.0);
+    if (box) *box = r;
+    if (maxDistance) *maxDistance = maxV / scale;
+    return dist / maxV;
+}
+
+cv::Mat polygonMask(const Outline& polygon, cv::Size size, double feather) {
+    if (polygon.size() < 3 || size.width < 1 || size.height < 1) return cv::Mat();
+    cv::Mat m(size, CV_8U, cv::Scalar(0));
+    cv::fillPoly(m, std::vector<std::vector<cv::Point>>{toPixels(polygon)}, cv::Scalar(255), cv::LINE_AA);
+    if (feather > 0.5) {
+        // Feather inwards, so nothing reaches past the polygon itself.
+        const int k = std::max(1, int(std::lround(feather)));
+        cv::erode(m, m, cv::getStructuringElement(cv::MORPH_ELLIPSE, {2 * k + 1, 2 * k + 1}));
+        cv::GaussianBlur(m, m, cv::Size(0, 0), feather * 0.5);
+    }
+    return m;
+}
+
 }  // namespace pm

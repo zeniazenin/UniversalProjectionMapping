@@ -12,5 +12,10 @@ void fragment() {
 	vec2 c = center();
 	vec2 src = c + (ppos - c) / (1.0 + amount * beat);
 	vec3 col = scene_at(src) * (1.0 + flash * beat) + color.rgb * flash * beat * 0.25;
-	COLOR = vec4(col, level);
+	// The swollen picture only exists where it came from the object; with Spread it may grow
+	// past the edge, up to the reach.
+	float a = 1.0 - smoothstep(0.0, 1.5, out_px_at(src));
+	float d_out = out_px();
+	a *= mix(spill(d_out, reach_px() + 2.0), 1.0, inside());
+	COLOR = vec4(col, level * a * area_fade());
 }

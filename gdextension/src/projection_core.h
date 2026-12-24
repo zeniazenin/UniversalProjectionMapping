@@ -95,6 +95,8 @@ public:
     double outline_overlap(const PackedVector2Array& a, const PackedVector2Array& b, const Vector2i& image_size) const;
     // Distance to the outline's edge over its bounding box: {"image", "box": Rect2i, "max_distance"}.
     // Brightness 255 in the image is max_distance pixels. Empty if the outline is unusable.
+    Dictionary outside_distance(const PackedVector2Array& outline, int margin, int max_side) const;
+    Ref<Image> polygon_mask(const PackedVector2Array& polygon, const Vector2i& size, double feather) const;
     Dictionary edge_distance(const PackedVector2Array& outline, int max_side) const;
     Ref<Image> render_outlines(const Array& outlines, const PackedColorArray& colors, const Vector2i& size,
                                int thickness) const;

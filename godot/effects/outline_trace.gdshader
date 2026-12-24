@@ -15,5 +15,9 @@ void fragment() {
 	float a = atan(ppos.y - c.y, ppos.x - c.x) / 6.2831853 + 0.5;
 	float behind = fract(fract(st() * 0.25) - a);
 	float comet = 1.0 - smoothstep(0.0, trail, behind);
-	COLOR = vec4(color.rgb * (line + halo) * mix(0.2, 1.0, comet) * level, 1.0);
+	// Spread: a soft glow around the object, fading with distance.
+	float d_out = out_px();
+	float outer = spread > 0.001 ? (glow * 0.8 + 0.2) * exp(-d_out / max(width * 0.6 + reach_px() * 0.35, 1.0)) * spill(d_out, reach_px()) : 0.0;
+	float k = (line + halo) * mix(0.2, 1.0, comet) * inside() + outer * mix(0.55, 1.0, comet * 0.5) * (1.0 - inside());
+	COLOR = vec4(color.rgb * k * level * area_fade(), 1.0);
 }

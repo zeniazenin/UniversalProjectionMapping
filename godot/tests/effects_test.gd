@@ -46,7 +46,11 @@ func _run() -> void:
 	var outside := [Rect2i(0, 0, 120, 360), Rect2i(520, 0, 120, 360), Rect2i(0, 0, 640, 50), Rect2i(0, 310, 640, 50)]
 
 	for e in EffectCatalog.EFFECTS:
-		var obj := {"label": "test", "visible": true, "projector": outline, "layers": [EffectCatalog.new_layer(e.id)]}
+		# Spread 0: every effect keeps to its object (spread_test covers light beyond it).
+		var layer := EffectCatalog.new_layer(e.id)
+		if layer.params.has("spread"):
+			layer.params.spread = 0.0
+		var obj := {"label": "test", "visible": true, "projector": outline, "layers": [layer]}
 		renderer.show_time = 2.3
 		renderer.rebuild([obj] as Array[Dictionary])
 		for i in 4:

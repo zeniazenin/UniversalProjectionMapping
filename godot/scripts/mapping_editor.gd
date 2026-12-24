@@ -201,6 +201,9 @@ func set_still(still: Image) -> void:
 	canvas_renderer.set_scene_image(picture)
 	view.display_texture = canvas_renderer.get_texture()
 	renderer.set_scene_image(projector_still())
+	# Spreading effects (flames above an object) stop softly where the projector can't reach.
+	canvas_renderer.set_area(area.view_points(area.polygon) if area != null else PackedVector2Array())
+	renderer.set_area(main._camera_to_projector(area.polygon) if area != null else PackedVector2Array())
 
 
 ## The camera still as the projector sees it, for effects that move the object's picture.
@@ -591,9 +594,14 @@ func _layer_settings(layer: Dictionary) -> Control:
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	# A gutter on the right, so the scrollbar never covers slider values.
+	var gutter := MarginContainer.new()
+	gutter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gutter.add_theme_constant_override("margin_right", 14)
+	scroll.add_child(gutter)
 	var v := UI.vbox(12)
 	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(v)
+	gutter.add_child(v)
 	var head := UI.hbox(0)
 	v.add_child(head)
 	var title := UI.label(spec.name, UI.FONT + 2)
@@ -640,7 +648,10 @@ func _layer_settings(layer: Dictionary) -> Control:
 	v.add_child(color_row)
 	_slider(v, EffectCatalog.SPEED, layer.speed, func(x: float): layer.speed = x, layer)
 	_slider(v, EffectCatalog.LEVEL, layer.level, func(x: float): layer.level = x, layer)
-	for p in spec.params:
+	# Spread first: how far the effect may leave its object is the one people look for.
+	var params: Array = spec.params.filter(func(p): return p.id == "spread")
+	params.append_array(spec.params.filter(func(p): return p.id != "spread"))
+	for p in params:
 		_slider(v, p, layer.params[p.id], func(x: float): layer.params[p.id] = x, layer)
 	return scroll
 
@@ -653,7 +664,8 @@ func _slider(parent: Control, spec: Dictionary, value: float, on_change: Callabl
 	var name_label := UI.label(spec.name, UI.FONT_SMALL, UI.TEXT_DIM)
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(name_label)
-	var shown := UI.label(_fmt(value), UI.FONT_SMALL, UI.TEXT)
+	var fmt := func(x: float) -> String: return _fmt_param(spec, x)
+	var shown := UI.label(fmt.call(value), UI.FONT_SMALL, UI.TEXT)
 	row.add_child(shown)
 	var slider := HSlider.new()
 	slider.min_value = spec.min
@@ -664,15 +676,30 @@ func _slider(parent: Control, spec: Dictionary, value: float, on_change: Callabl
 	slider.focus_mode = Control.FOCUS_NONE
 	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_child(slider)
+	if spec.has("low"):
+		# Words at both ends, so the scale explains itself ("stays inside" .. "far").
+		var ends := UI.hbox(8)
+		var lo := UI.label(spec.low, UI.FONT_SMALL, UI.TEXT_DIM)
+		lo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ends.add_child(lo)
+		ends.add_child(UI.label(spec.high, UI.FONT_SMALL, UI.TEXT_DIM))
+		box.add_child(ends)
+		slider.tooltip_text = "How far the effect may go beyond the object, as a share of its size. All the way left keeps it inside the object."
 	var key := "slider:%d" % slider.get_instance_id()
 	slider.value_changed.connect(func(x: float):
 		_checkpoint(key)
 		on_change.call(x)
-		shown.text = _fmt(x)
+		shown.text = fmt.call(x)
 		if not layer.is_empty():
 			_apply(layer)
 		_autosave.start())
 	return slider
+
+
+static func _fmt_param(spec: Dictionary, v: float) -> String:
+	if spec.get("id") == "spread":
+		return "Inside" if v < 0.005 else "%d%%" % roundi(v * 100.0)
+	return _fmt(v)
 
 
 static func _fmt(v: float) -> String:

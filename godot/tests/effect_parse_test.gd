@@ -60,9 +60,34 @@ func _initialize() -> void:
 		check(EffectCatalog.shader(id) != null, "shader file for " + id)
 		check(ResourceLoader.exists("res://effects/%s.gdshader" % id), "shader exists: " + id)
 
+	# Spread: effects that leave their object have it, the others don't.
+	for id in ["fire", "smoke_dissolve", "melt", "collapse", "growth", "outline_trace", "zoom_pop", "water_ripple"]:
+		check(EffectCatalog.spreads(id), id + " should spread")
+	for id in ["fill_pulse", "spotlight", "wipe_reveal", "glitch"]:
+		check(not EffectCatalog.spreads(id), id + " should stay inside")
+	# An old show's fire layer has no spread: it takes the new default, so flames leave the object.
+	var old := EffectCatalog.clean_layer({"effect": "fire", "speed": 1.0, "level": 1.0, "color": "#ff7316", "params": {"height": 0.8}})
+	check(old.params.spread > 0.3, "old fire layer gets the default spread: %s" % old.params)
+	# The describe box: "huge flames" and "keep the fire inside the frame".
+	r = EffectCatalog.parse_command(JSON.stringify({"target": {"kind": "selected"}, "summary": "huge flames",
+		"layers": [{"effect": "fire", "params": [{"name": "spread", "value": 0.95}, {"name": "height", "value": 1.4}]}]}))
+	check(r.ok and is_equal_approx(r.layers[0].params.spread, 0.95), "huge flames -> spread 0.95: %s" % r)
+	r = EffectCatalog.parse_command(JSON.stringify({"target": {"kind": "selected"}, "summary": "fire inside the frame",
+		"layers": [{"effect": "fire", "params": [{"name": "spread", "value": 0}]}]}))
+	check(r.ok and r.layers[0].params.spread == 0.0, "keep inside -> spread 0: %s" % r)
+	r = EffectCatalog.parse_command(JSON.stringify({"target": {"kind": "selected"},
+		"layers": [{"effect": "spotlight", "params": [{"name": "spread", "value": 1}]}]}))
+	check(r.ok and not r.layers[0].params.has("spread"), "spotlight ignores spread")
+	var prompt: String = EffectCatalog.command_request("huge flames", "vase", PackedStringArray(["vase"])).input[0].text
+	check(prompt.contains("Spread: how far it may go beyond the object"), "prompt explains spread")
+	check(prompt.contains("keep the fire inside the frame"), "prompt gives the keep-inside example")
+
 	# Every param id is a uniform in its shader, so the sliders do something.
+	var common := FileAccess.get_file_as_string("res://effects/common.gdshaderinc")
 	for e in EffectCatalog.EFFECTS:
 		var code := FileAccess.get_file_as_string("res://effects/%s.gdshader" % e.id)
+		if code.contains("common.gdshaderinc"):
+			code += common
 		for p in e.params:
 			check(code.contains("uniform float %s " % p.id), "%s: shader has no uniform '%s'" % [e.id, p.id])
 

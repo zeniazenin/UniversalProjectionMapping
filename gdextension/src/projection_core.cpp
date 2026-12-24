@@ -427,6 +427,26 @@ Dictionary ProjectionCore::edge_distance(const PackedVector2Array& outline, int 
     return out;
 }
 
+Dictionary ProjectionCore::outside_distance(const PackedVector2Array& outline, int margin, int max_side) const {
+    Dictionary out;
+    cv::Rect box;
+    double maxDistance = 0;
+    cv::Mat d = pm::outsideDistance(toOutline(outline), margin, max_side, &box, &maxDistance);
+    if (d.empty()) return out;
+    PackedByteArray bytes;
+    bytes.resize(int64_t(d.total() * sizeof(float)));
+    for (int y = 0; y < d.rows; ++y)
+        std::memcpy(bytes.ptrw() + size_t(y) * d.cols * sizeof(float), d.ptr(y), size_t(d.cols) * sizeof(float));
+    out["image"] = Image::create_from_data(d.cols, d.rows, false, Image::FORMAT_RF, bytes);
+    out["box"] = Rect2i(box.x, box.y, box.width, box.height);
+    out["max_distance"] = maxDistance;
+    return out;
+}
+
+Ref<Image> ProjectionCore::polygon_mask(const PackedVector2Array& polygon, const Vector2i& size, double feather) const {
+    return matToImage(pm::polygonMask(toOutline(polygon), toSize(size), feather));
+}
+
 Ref<Image> ProjectionCore::render_outlines(const Array& outlines, const PackedColorArray& colors, const Vector2i& size,
                                            int thickness) const {
     if (size.x < 1 || size.y < 1) return Ref<Image>();
@@ -481,6 +501,8 @@ void ProjectionCore::_bind_methods() {
 
     ClassDB::bind_method(D_METHOD("mask_to_outline", "mask", "box", "image_size"), &ProjectionCore::mask_to_outline);
     ClassDB::bind_method(D_METHOD("edge_distance", "outline", "max_side"), &ProjectionCore::edge_distance, DEFVAL(512));
+    ClassDB::bind_method(D_METHOD("outside_distance", "outline", "margin", "max_side"), &ProjectionCore::outside_distance, DEFVAL(512));
+    ClassDB::bind_method(D_METHOD("polygon_mask", "polygon", "size", "feather"), &ProjectionCore::polygon_mask);
     ClassDB::bind_method(D_METHOD("polygon_to_outline", "polygon", "image_size"), &ProjectionCore::polygon_to_outline);
     ClassDB::bind_method(D_METHOD("outline_to_projector", "outline", "image_size", "projector_size"), &ProjectionCore::outline_to_projector);
     ClassDB::bind_method(D_METHOD("outline_overlap", "a", "b", "image_size"), &ProjectionCore::outline_overlap);

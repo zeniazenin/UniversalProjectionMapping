@@ -10,13 +10,21 @@ extends RefCounted
 const SPEED := {"id": "speed", "name": "Speed", "min": 0.1, "max": 4.0, "default": 1.0}
 const LEVEL := {"id": "level", "name": "Strength", "min": 0.0, "max": 1.0, "default": 1.0}
 
-const EFFECTS: Array[Dictionary] = [
+## "Spread": how far an effect may leave its object (flames above it, drips below it), as a
+## share of the object's size. Effects without it stay inside their object.
+static func spread(default_value: float) -> Dictionary:
+	return {"id": "spread", "name": "Spread", "min": 0.0, "max": 1.0, "default": default_value,
+		"low": "stays inside", "high": "far"}
+
+
+static var EFFECTS: Array[Dictionary] = [
 	{"id": "outline_trace", "name": "Outline trace", "color": "#4fd8ff",
 		"about": "A glowing line along the object's edge with a bright comet running around it.",
 		"params": [
 			{"id": "width", "name": "Line width", "min": 1.0, "max": 60.0, "default": 8.0},
 			{"id": "glow", "name": "Glow", "min": 0.0, "max": 1.0, "default": 0.5},
-			{"id": "trail", "name": "Trail length", "min": 0.05, "max": 1.0, "default": 0.35}]},
+			{"id": "trail", "name": "Trail length", "min": 0.05, "max": 1.0, "default": 0.35},
+			spread(0.12)]},
 	{"id": "fill_pulse", "name": "Fill and pulse", "color": "#ff4fa3",
 		"about": "Fills the object with colour that breathes between a low and a high level.",
 		"params": [
@@ -36,23 +44,26 @@ const EFFECTS: Array[Dictionary] = [
 			{"id": "softness", "name": "Edge softness", "min": 0.0, "max": 0.5, "default": 0.08},
 			{"id": "hold", "name": "Hold", "min": 0.0, "max": 0.9, "default": 0.3}]},
 	{"id": "fire", "name": "Fire", "color": "#ff7316",
-		"about": "Flames rising from the bottom of the object.",
+		"about": "Flames rising through the object and, with Spread, licking out above its top edges.",
 		"params": [
 			{"id": "height", "name": "Flame height", "min": 0.1, "max": 1.5, "default": 0.8},
 			{"id": "turbulence", "name": "Turbulence", "min": 0.0, "max": 2.0, "default": 1.0},
-			{"id": "heat", "name": "Heat (white core)", "min": 0.0, "max": 1.0, "default": 0.6}]},
+			{"id": "heat", "name": "Heat (white core)", "min": 0.0, "max": 1.0, "default": 0.6},
+			spread(0.5)]},
 	{"id": "melt", "name": "Melt", "color": "#ffffff",
 		"about": "The object's own picture drips downwards, then sets again. Colour tints the melt.",
 		"params": [
 			{"id": "amount", "name": "Drip length", "min": 0.0, "max": 0.6, "default": 0.25},
 			{"id": "drips", "name": "Number of drips", "min": 2.0, "max": 40.0, "default": 12.0},
-			{"id": "tint", "name": "Tint", "min": 0.0, "max": 1.0, "default": 0.3}]},
+			{"id": "tint", "name": "Tint", "min": 0.0, "max": 1.0, "default": 0.3},
+			spread(0.35)]},
 	{"id": "zoom_pop", "name": "Zoom / pop", "color": "#ffffff",
 		"about": "The object seems to swell towards the viewer on a beat, with a flash.",
 		"params": [
 			{"id": "amount", "name": "Zoom amount", "min": 0.0, "max": 0.5, "default": 0.12},
 			{"id": "sharpness", "name": "Beat sharpness", "min": 1.0, "max": 8.0, "default": 3.0},
-			{"id": "flash", "name": "Flash", "min": 0.0, "max": 1.0, "default": 0.3}]},
+			{"id": "flash", "name": "Flash", "min": 0.0, "max": 1.0, "default": 0.3},
+			spread(0.15)]},
 	{"id": "glitch", "name": "Glitch", "color": "#4fffb0",
 		"about": "Digital glitch: slices of the object jump sideways, colours split, blocks flicker.",
 		"params": [
@@ -64,30 +75,35 @@ const EFFECTS: Array[Dictionary] = [
 		"params": [
 			{"id": "wavelength", "name": "Wavelength (px)", "min": 10.0, "max": 200.0, "default": 60.0},
 			{"id": "amplitude", "name": "Ripple size (px)", "min": 0.0, "max": 25.0, "default": 6.0},
-			{"id": "caustics", "name": "Caustics", "min": 0.0, "max": 1.0, "default": 0.5}]},
+			{"id": "caustics", "name": "Caustics", "min": 0.0, "max": 1.0, "default": 0.5},
+			spread(0.4)]},
 	{"id": "smoke_dissolve", "name": "Smoke / dissolve", "color": "#ff9a3c",
 		"about": "The object dissolves into rising smoke with a glowing edge, then forms again.",
 		"params": [
 			{"id": "scale", "name": "Noise scale", "min": 1.0, "max": 20.0, "default": 6.0},
 			{"id": "glow_width", "name": "Edge glow", "min": 0.0, "max": 0.3, "default": 0.08},
-			{"id": "rise", "name": "Smoke rise", "min": 0.0, "max": 1.0, "default": 0.5}]},
+			{"id": "rise", "name": "Smoke rise", "min": 0.0, "max": 1.0, "default": 0.5},
+			spread(0.45)]},
 	{"id": "growth", "name": "Growth (vines)", "color": "#5ee35a",
 		"about": "Vines grow in from the object's edges, then fade and grow again.",
 		"params": [
 			{"id": "depth", "name": "Growth depth (px)", "min": 10.0, "max": 400.0, "default": 120.0},
 			{"id": "density", "name": "Density", "min": 1.0, "max": 12.0, "default": 5.0},
-			{"id": "thickness", "name": "Thickness", "min": 0.5, "max": 6.0, "default": 2.0}]},
+			{"id": "thickness", "name": "Thickness", "min": 0.5, "max": 6.0, "default": 2.0},
+			spread(0.3)]},
 	{"id": "collapse", "name": "Collapse (bricks)", "color": "#ffffff",
 		"about": "The object breaks into bricks that fall away, bottom rows first, then it rebuilds.",
 		"params": [
 			{"id": "brick", "name": "Brick size (px)", "min": 10.0, "max": 150.0, "default": 40.0},
 			{"id": "stagger", "name": "Stagger", "min": 0.0, "max": 1.0, "default": 0.6},
-			{"id": "gravity", "name": "Gravity", "min": 0.2, "max": 3.0, "default": 1.0}]},
+			{"id": "gravity", "name": "Gravity", "min": 0.2, "max": 3.0, "default": 1.0},
+			spread(0.5)]},
 ]
 
 const DESCRIBE_PROMPT := """You choose projection-mapping light effects. A projector lights a real object called "%s". The user wants: "%s".
 Available effects, with their parameters and ranges (JSON): %s
 Every layer also has "speed" (0.1-4, 1 is normal, slow is 0.3-0.6), "strength" (0-1) and "color", always a 6-digit hex code such as "#1840ff" (turn colour words into hex; pick a fitting colour when none is asked for).
+Effects with a "spread" param can go beyond the object (flames above it, drips below it): 0 keeps the effect inside the object ("inside the frame", "only on the vase"), about 0.5 is normal, 0.8-1 is huge. Set it only when the user asks about size or staying inside.
 Answer with JSON: {"layers": [{"effect": "<effect id>", "color": "#rrggbb", "speed": number, "strength": number, "params": [{"name": "<param id>", "value": number}]}]}.
 Use 1 to 3 layers, the main effect first. When the user asks for several things (say, melting plus a glowing outline), give each its own layer. Follow speed words: "slowly" or "gently" means speed 0.3-0.6, "fast" means 1.5-3. Use only the effect ids and parameter ids listed, with values inside their ranges."""
 
@@ -116,6 +132,14 @@ const DESCRIBE_SCHEMA := {
 const MAX_LAYERS_PER_ANSWER := 3
 
 static var _shaders := {}
+
+
+## True when the effect can draw beyond its object.
+static func spreads(id: String) -> bool:
+	for p in find(id).get("params", []):
+		if p.id == "spread":
+			return true
+	return false
 
 
 static func ids() -> PackedStringArray:
@@ -200,7 +224,7 @@ static func describe_request(description: String, object_label: String) -> Dicti
 	for e in EFFECTS:
 		var params := []
 		for p in e.params:
-			params.append({"id": p.id, "name": p.name, "min": p.min, "max": p.max})
+			params.append(_param_for_prompt(p))
 		catalog.append({"id": e.id, "about": e.about, "params": params})
 	return {
 		"model": Env.get_value("GEMINI_VISION_MODEL", SceneScanner.DEFAULT_VISION_MODEL),
@@ -241,7 +265,7 @@ They typed: "%s"
 Work out what it is about:
 - "target": which object. kind "selected" if it is about the selected object or names no object while one is selected; kind "existing" with "name" set to the exact label from the list when it names one of those objects; kind "find" with "name" set to a short description of the object to look for in the camera picture when it names an object that is not in the list; kind "none" when no object is named and nothing is selected.
 - "layers": the effects they want, if any (0 to 3). Available effects, with their parameters and ranges (JSON): %s
-Every layer has "effect", "speed" (0.1-4, 1 is normal; "slowly" means 0.3-0.6, "fast" 1.5-3), "strength" (0-1), "color" (always a 6-digit hex code like "#1840ff"; turn colour words into hex) and "params" as [{"name", "value"}]. Give each thing they ask for its own layer, the main effect first. Leave "layers" empty if they only named an object.
+Every layer has "effect", "speed" (0.1-4, 1 is normal; "slowly" means 0.3-0.6, "fast" 1.5-3), "strength" (0-1), "color" (always a 6-digit hex code like "#1840ff"; turn colour words into hex) and "params" as [{"name", "value"}]. Effects with a "spread" param can go beyond the object (flames above it, drips below it): "spread" 0 keeps it inside the object ("keep the fire inside the frame"), about 0.5 is normal, 0.8-1 for "huge" or "tall" flames; set it only when they ask about size or staying inside. Give each thing they ask for its own layer, the main effect first. Leave "layers" empty if they only named an object.
 - "summary": a few plain words saying what you understood, like "Find the vase, make it melt in blue".
 Answer with JSON only."""
 
@@ -261,9 +285,16 @@ static func _catalog_json() -> String:
 	for e in EFFECTS:
 		var params := []
 		for p in e.params:
-			params.append({"id": p.id, "name": p.name, "min": p.min, "max": p.max})
+			params.append(_param_for_prompt(p))
 		catalog.append({"id": e.id, "about": e.about, "params": params})
 	return JSON.stringify(catalog)
+
+
+static func _param_for_prompt(p: Dictionary) -> Dictionary:
+	var out := {"id": p.id, "name": p.name, "min": p.min, "max": p.max}
+	if p.id == "spread":
+		out.name = "Spread: how far it may go beyond the object (0 keeps it inside the object, 1 is far; huge flames ~0.9)"
+	return out
 
 
 ## Interactions API body for the editor's prompt box. Text only; the picture goes only to

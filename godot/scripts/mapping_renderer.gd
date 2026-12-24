@@ -1,7 +1,10 @@
 ## Renders the show: every effect layer of every object, at the projector's real resolution.
 ##
 ## Each layer is a Polygon2D holding the object's projector outline with the effect's shader,
-## so effects stay inside their object. Layers draw in list order, the first at the bottom.
+## so effects stay inside their object. Effects that can spread (fire, smoke, drips...) get a
+## quad around the object instead, big enough for their furthest Spread, and keep to the object
+## in the shader; what they draw outside fades out, and stops softly at the projectable area.
+## Layers draw in list order, the first at the bottom.
 ## The texture is shown live on the projector window by ProjectorOutput.show_texture().
 class_name MappingRenderer
 extends SubViewport
@@ -26,6 +29,10 @@ var _highlight: Line2D
 var _materials: Array[ShaderMaterial] = []
 var _pairs := []  # [layer Dictionary, ShaderMaterial]; matched by identity, as equal layers can exist
 var _edges := {}     # outline hash -> {"texture", "box", "max_distance"}
+var _outsides := {}  # outline hash -> {"texture", "box", "max_distance"} over the spread quad
+var _area_texture: Texture2D  # where light may go, in this renderer's pixels; null = anywhere
+## Spread 1.0 lets an effect reach this many times the object's larger side.
+const SPREAD_QUAD := 1.25
 
 
 func _init() -> void:
@@ -111,6 +118,17 @@ func rebuild(objects: Array[Dictionary]) -> void:
 			apply_layer(layer)
 			var poly := Polygon2D.new()
 			poly.polygon = outline
+			if EffectCatalog.spreads(layer.effect):
+				var out := _outside_for(outline)
+				if not out.is_empty():
+					var ob: Rect2i = out.box
+					mat.set_shader_parameter("out_tex", out.texture)
+					mat.set_shader_parameter("obox", Vector4(ob.position.x, ob.position.y, ob.size.x, ob.size.y))
+					mat.set_shader_parameter("out_max", out.max_distance)
+					poly.polygon = PackedVector2Array([Vector2(ob.position), Vector2(ob.end.x, ob.position.y),
+						Vector2(ob.end), Vector2(ob.position.x, ob.end.y)])
+			if _area_texture != null:
+				mat.set_shader_parameter("area_tex", _area_texture)
 			poly.material = mat
 			_layers.add_child(poly)
 	_update_highlight()
@@ -129,6 +147,18 @@ func apply_layer(layer: Dictionary) -> void:
 	mat.set_shader_parameter("color", layer.color)
 	for id in layer.params:
 		mat.set_shader_parameter(id, layer.params[id])
+
+
+## Limits spreading effects to the projectable area (a polygon in this renderer's pixels), with
+## a soft edge. Empty: no limit beyond the picture itself.
+func set_area(polygon: PackedVector2Array) -> void:
+	_area_texture = _white()
+	if polygon.size() >= 3 and core != null and size.x > 0:
+		var img: Image = core.polygon_mask(polygon, size, clampf(size.x * 0.012, 2.0, 30.0))
+		if img != null:
+			_area_texture = ImageTexture.create_from_image(img)
+	for m in _materials:
+		m.set_shader_parameter("area_tex", _area_texture)
 
 
 func set_highlight(outline: PackedVector2Array) -> void:
@@ -170,3 +200,31 @@ func _edge_for(outline: PackedVector2Array) -> Dictionary:
 		_edges[key] = {"texture": ImageTexture.create_from_image(d.image), "box": d.box,
 			"max_distance": maxf(1.0, d.max_distance)}
 	return _edges[key]
+
+
+static var _white_tex: Texture2D
+
+
+static func _white() -> Texture2D:
+	if _white_tex == null:
+		var img := Image.create(4, 4, false, Image.FORMAT_L8)
+		img.fill(Color.WHITE)
+		_white_tex = ImageTexture.create_from_image(img)
+	return _white_tex
+
+
+func _outside_for(outline: PackedVector2Array) -> Dictionary:
+	var key := hash(outline)
+	if not _outsides.has(key):
+		if core == null:
+			return {}
+		var box := Rect2(outline[0], Vector2.ZERO)
+		for p in outline:
+			box = box.expand(p)
+		var margin := ceili(maxf(box.size.x, box.size.y) * SPREAD_QUAD) + 2
+		var d: Dictionary = core.outside_distance(outline, margin, 512)
+		if d.is_empty():
+			return {}
+		_outsides[key] = {"texture": ImageTexture.create_from_image(d.image), "box": d.box,
+			"max_distance": maxf(1.0, d.max_distance)}
+	return _outsides[key]

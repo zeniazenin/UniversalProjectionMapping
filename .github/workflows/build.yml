@@ -38,6 +38,7 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a -s "-screen 0 1920x1080x24" ./Godot_v4.5-stable_linux.x86_64 --rendering-driver opengl3 --path godot --script res://tests/effects_test.gd
           xvfb-run -a -s "-screen 0 1920x1080x24" ./Godot_v4.5-stable_linux.x86_64 --rendering-driver opengl3 --path godot --script res://tests/mapping_test.gd
+          xvfb-run -a -s "-screen 0 1920x1080x24" ./Godot_v4.5-stable_linux.x86_64 --rendering-driver opengl3 --path godot --script res://tests/spread_test.gd
 
   windows:
     runs-on: windows-2022

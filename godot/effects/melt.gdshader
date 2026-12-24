@@ -18,5 +18,21 @@ void fragment() {
 	vec2 src = ppos - vec2(0.0, drop);
 	vec3 c = src.y < bbox.y ? vec3(0.0) : scene_at(src);
 	c = mix(c, c * color.rgb * 1.6, tint * m);
-	COLOR = vec4(c, level);
+	float a = inside();
+	// Spread: drips run off the object's lower edges, down the wall below it.
+	float d_out = out_px();
+	if (a < 1.0 && spread > 0.001) {
+		float above = object_below(d_out, -1.0);
+		float col_x = fract((ppos.x - bbox.x) / max(bbox.z, 1.0) * drips);
+		float col_i = floor((ppos.x - bbox.x) / max(bbox.z, 1.0) * drips);
+		float len = m * reach_px() * (0.25 + 0.75 * hash12(vec2(col_i, 9.0))) * (0.6 + 0.4 * vnoise(vec2(col_i, st() * 0.2)));
+		float width = 0.18 + 0.12 * hash12(vec2(col_i, 4.0));
+		float taper = 1.0 - clamp(d_out / max(len, 1.0), 0.0, 1.0);
+		float drip = (1.0 - smoothstep(width * taper, width * taper + 0.06, abs(col_x - 0.5))) * step(d_out, len) * above;
+		vec3 dc = scene_at(ppos - vec2(0.0, d_out + 3.0));
+		dc = mix(dc, dc * color.rgb * 1.6, tint);
+		c = mix(dc, c, a);
+		a = max(a, drip * (0.6 + 0.4 * taper));
+	}
+	COLOR = vec4(c, level * a * area_fade());
 }

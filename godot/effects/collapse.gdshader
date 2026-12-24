@@ -26,7 +26,8 @@ void fragment() {
 		float tt = max(0.0, time - delay);
 		float sy = ppos.y - 0.5 * gravity * 900.0 * tt * tt;
 		float y0 = bbox.y + r * bh;
-		if (sy >= y0 && sy < y0 + bh) {
+		// Only bricks that are part of the object; with Spread they fall on past its edge.
+		if (sy >= y0 && sy < y0 + bh && out_px_at(vec2(ppos.x, sy)) < 1.0) {
 			float gx = abs(fract((ppos.x - bbox.x + off) / bw) - 0.5);
 			float gy = abs((sy - y0) / bh - 0.5);
 			float mortar = step(0.46, max(gx, gy)) * step(0.001, tt);
@@ -36,8 +37,10 @@ void fragment() {
 		}
 	}
 	// Fade back to the whole object at the end of the cycle.
-	float rebuild = smoothstep(7.5, 9.5, time);
+	float rebuild = smoothstep(7.5, 9.5, time) * inside();
+	float d_out = out_px();
+	a *= mix(spill(d_out, reach_px() * 1.5), 1.0, inside());
 	col = mix(col * a, scene_at(ppos), rebuild);
 	a = max(a, rebuild);
-	COLOR = vec4(col, a * level);
+	COLOR = vec4(col, a * level * area_fade());
 }

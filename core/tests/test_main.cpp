@@ -431,6 +431,29 @@ static void testStillCamera() {
     std::remove(path.c_str());
 }
 
+// Distance beyond an object (for effects that spread) and the soft projectable-area mask.
+static void testSpread() {
+    const pm::Outline square = {{100, 100}, {200, 100}, {200, 200}, {100, 200}};
+    cv::Rect box;
+    double maxD = 0;
+    cv::Mat d = pm::outsideDistance(square, 50, 1024, &box, &maxD);
+    CHECK(!d.empty() && d.type() == CV_32F, "outside distance type");
+    CHECK(box == cv::Rect(50, 50, 201, 201), "grown box (boundingRect counts both ends) %d %d %d %d", box.x, box.y, box.width, box.height);
+    auto at = [&](double x, double y) { return d.at<float>(int(y - box.y), int(x - box.x)) * maxD; };
+    CHECK(at(150, 150) < 0.5, "inside is 0: %.2f", at(150, 150));
+    CHECK(std::abs(at(150, 70) - 30) < 2, "30 px above: %.2f", at(150, 70));
+    CHECK(std::abs(at(230, 150) - 30) < 2, "30 px right: %.2f", at(230, 150));
+    CHECK(std::abs(maxD - 50 * std::sqrt(2.0)) < 3, "max is the corner: %.1f", maxD);
+    // Downscaled for big objects, still in pixels.
+    cv::Mat small = pm::outsideDistance(square, 50, 64, &box, &maxD);
+    CHECK(small.cols == 64 && std::abs(maxD - 50 * std::sqrt(2.0)) < 6, "scaled %d %.1f", small.cols, maxD);
+
+    cv::Mat m = pm::polygonMask(square, {300, 300}, 10);
+    CHECK(m.at<uchar>(150, 150) == 255, "mask centre");
+    CHECK(m.at<uchar>(150, 95) == 0 && m.at<uchar>(150, 205) == 0, "nothing past the polygon");
+    CHECK(m.at<uchar>(150, 104) > 0 && m.at<uchar>(150, 104) < 200, "soft edge %d", m.at<uchar>(150, 104));
+}
+
 int main() {
     std::printf("Gray code identity\n");
     testGrayIdentity();
@@ -446,6 +469,8 @@ int main() {
     testOutlines();
     std::printf("Still image as camera\n");
     testStillCamera();
+    std::printf("Spread beyond an object\n");
+    testSpread();
     std::printf(failures ? "\n%d FAILURE(S)\n" : "\nALL PASSED\n", failures);
     return failures ? 1 : 0;
 }

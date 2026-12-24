@@ -43,4 +43,11 @@ cv::Mat renderOutlines(const std::vector<Outline>& outlines, const std::vector<c
 // maxSide. 8-bit: 255 is the largest distance, which is returned in `maxDistance` (outline pixels).
 cv::Mat edgeDistance(const Outline& outline, int maxSide, cv::Rect* box, double* maxDistance);
 
+// Distance from the shape (0 inside it) over its bounding box grown by `margin` on every side,
+// for effects that spread beyond the object. CV_32F scaled so 1.0 = *maxDistance pixels.
+cv::Mat outsideDistance(const Outline& outline, int margin, int maxSide, cv::Rect* box, double* maxDistance);
+
+// Filled polygon as an 8-bit mask of `size`, edges feathered by `feather` pixels (soft limit).
+cv::Mat polygonMask(const Outline& polygon, cv::Size size, double feather);
+
 }  // namespace pm

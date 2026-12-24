@@ -59,6 +59,12 @@ opens straight into Create; **Recalibrate** at the bottom goes back to Setup.
   wipe reveal, fire, melt, zoom pop, glitch, water ripple, smoke dissolve, growing vines and
   collapsing bricks. The gallery shows each one animated; hovering a card previews it on the
   picture, clicking applies it. Each has colour, speed, strength and 2–3 settings of its own.
+- **Spread**: fire, smoke, melt, collapse, vines, outline glow, zoom pop and ripples can leave
+  their object (flames lick up from its real top edges, drips run below it, rings carry on
+  outward). The Spread slider goes from "stays inside" to "far", as a share of the object's
+  size; it fades softly and stops at the edge of the projectable area. Fill, spotlight, wipe and
+  glitch always stay inside. "Huge flames" or "keep the fire inside the frame" in the describe
+  box set it too.
 - Stack several effects on one object; reorder, mute or delete them. **E** adjusts an outline's
   corners (drag, click an edge to add one, right-click to remove one).
 - Gemini requests never block: the app shows progress and elapsed time, and **Cancel** stops them.
@@ -163,7 +169,8 @@ godot --headless --path godot --script res://tests/ui_sim.gd
 godot --headless --path godot --script res://tests/scan_test.gd   # scene scan with canned answers
 godot --headless --path godot --script res://tests/effect_parse_test.gd   # describe-effect answers
 # these render, so they need a GPU (or xvfb + Mesa):
-godot --path godot --script res://tests/effects_test.gd    # every effect stays inside its object
+godot --path godot --script res://tests/effects_test.gd    # every effect stays inside its object at Spread 0
+godot --path godot --script res://tests/spread_test.gd     # Spread: light beyond the object, area limit, fps
 godot --path godot --script res://tests/mapping_test.gd    # editor end to end with the simulated camera
 godot --headless --path godot --script res://tests/devices_test.gd   # camera and projector identity
 godot --headless --path godot --script res://tests/area_test.gd      # Create works in the projector's area only
