@@ -8,12 +8,19 @@ extends SubViewport
 
 var playing := true
 var show_time := 0.0
+## Which outline of each object to draw: "projector" for the show, "camera" for the editor's
+## preview over the still.
+var outline_key := "projector"
+## A layer shown for one object only until the next rebuild without it: the effect gallery's
+## hover preview. {"object": Dictionary, "layer": Dictionary} or empty.
+var preview := {}
 ## Outline of one object drawn on top, so you can see which one you're editing. Empty = none.
 var highlight := PackedVector2Array()
 
 var core: Object  # ProjectionCore, for the edge distance fields
 var _scene_texture: Texture2D
 var _background: ColorRect
+var _picture: TextureRect  # optional picture under the effects (the editor's canvas shows the still)
 var _layers: Node2D
 var _highlight: Line2D
 var _materials: Array[ShaderMaterial] = []
@@ -28,6 +35,11 @@ func _init() -> void:
 	_background = ColorRect.new()
 	_background.color = Color.BLACK
 	add_child(_background)
+	_picture = TextureRect.new()
+	_picture.stretch_mode = TextureRect.STRETCH_SCALE
+	_picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_picture.hide()
+	add_child(_picture)
 	_layers = Node2D.new()
 	add_child(_layers)
 	_highlight = Line2D.new()
@@ -40,6 +52,12 @@ func _init() -> void:
 func set_projector_size(projector_size: Vector2i) -> void:
 	size = projector_size
 	_background.size = Vector2(projector_size)
+	_picture.size = Vector2(projector_size)
+
+
+## Shows the scene picture under the effects, as a preview of how the lit scene will look.
+func set_show_picture(on: bool) -> void:
+	_picture.visible = on
 
 
 ## The camera still warped to the projector's view; effects that move the object's own
@@ -49,6 +67,7 @@ func set_scene_image(image: Image) -> void:
 		image = Image.create(8, 8, false, Image.FORMAT_RGB8)
 		image.fill(Color(0.5, 0.5, 0.5))
 	_scene_texture = ImageTexture.create_from_image(image)
+	_picture.texture = _scene_texture
 	for m in _materials:
 		m.set_shader_parameter("scene_tex", _scene_texture)
 
@@ -63,12 +82,16 @@ func rebuild(objects: Array[Dictionary]) -> void:
 	if _scene_texture == null:
 		set_scene_image(null)
 	for o in objects:
-		if not o.get("visible", true) or o.projector.size() < 3:
+		var outline: PackedVector2Array = o.get(outline_key, PackedVector2Array())
+		if not o.get("visible", true) or outline.size() < 3:
 			continue
-		var edge := _edge_for(o.projector)
+		var edge := _edge_for(outline)
 		if edge.is_empty():
 			continue
-		for layer: Dictionary in o.get("layers", []):
+		var layers: Array = o.get("layers", []).duplicate()
+		if not preview.is_empty() and is_same(preview.object, o):
+			layers.append(preview.layer)
+		for layer: Dictionary in layers:
 			if layer.muted:
 				continue
 			var shader := EffectCatalog.shader(layer.effect)
@@ -87,7 +110,7 @@ func rebuild(objects: Array[Dictionary]) -> void:
 			_pairs.append([layer, mat])
 			apply_layer(layer)
 			var poly := Polygon2D.new()
-			poly.polygon = o.projector
+			poly.polygon = outline
 			poly.material = mat
 			_layers.add_child(poly)
 	_update_highlight()
@@ -119,6 +142,8 @@ func layer_count() -> int:
 
 ## The current frame. Only for tests and the simulated camera: it reads back from the GPU.
 func grab_image() -> Image:
+	if DisplayServer.get_name() == "headless":
+		return null  # nothing is rendered without a GPU
 	return get_texture().get_image()
 
 

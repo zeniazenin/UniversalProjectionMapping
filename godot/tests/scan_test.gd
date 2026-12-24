@@ -184,6 +184,8 @@ func _test_screen() -> void:
 	main.still_path = "user://test_still_scan.png"
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(main.scene_path))
 	main.preview_on_connect_step = false
+	main.auto_open_create = false
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(main.still_path))
 	root.add_child(main)
 	await process_frame
 	var answer := {"result": 0, "code": 200, "body": _canned()}
@@ -196,47 +198,58 @@ func _test_screen() -> void:
 	main._on_connect()
 	check(main.step == main.Step.CONNECT and main.status_label.text.contains("can't be calibrated"), "an image file should not go to calibration")
 	main._on_scan_uncalibrated()
-	check(main.step == main.Step.SCAN, "scan step not reached: " + main.status_label.text)
-	if main.step != main.Step.SCAN:
+	var editor: MappingEditor = main.editor
+	check(main.step == main.Step.MAP and editor.is_open(), "Create not reached: " + main.status_label.text)
+	if main.step != main.Step.MAP:
 		return
-	check(main.detect_button.disabled, "detect needs a still first")
-	await main._on_capture_still()
-	check(not main.detect_button.disabled, "still not taken: " + main.status_label.text)
-	await main._on_detect()
-	check(main.scene.objects.size() == 3 and main.object_list.get_child_count() == 3, "expected 3 objects: " + main.status_label.text)
+	check(main._still == null and editor._canvas_empty.visible, "with no picture the canvas should say what to do")
+	await editor.scan_scene()
+	check(main._still != null and not editor._canvas_empty.visible, "picture not taken: " + main.status_label.text)
+	check(main.scene.objects.size() == 3 and editor._object_box.get_child_count() == 3, "expected 3 objects: " + main.status_label.text)
 	if main.scene.objects.size() != 3:
 		return
 	var res: Vector2i = main.projector.resolution()
 	var k := Vector2(res) / Vector2(SIZE)
 	check(_near(_bounds(main.scene.objects[0].projector), Rect2(Vector2(160, 180) * k, Vector2(480, 360) * k), 5.0), "projector outline is off")
-	var shown: Image = main.scene.render(main.core)
-	check(shown.get_size() == res and shown.get_pixelv(Vector2i(Vector2(400, 180) * k)).get_luminance() > 0.2, "outline not on the projector image")
 
 	main.scene.objects[0].label = "Desk"
-	main._save_scene()
-	var row: Control = main.object_list.get_child(1)
+	var row: Control = editor._object_box.get_child(1)
 	var buttons := row.find_children("*", "Button", true, false)
-	buttons[0].pressed.emit()  # Hide
+	buttons[0].pressed.emit()  # the eye: hide
 	check(not main.scene.objects[1].visible, "hide")
-	buttons[2].pressed.emit()  # Delete
-	await process_frame
-	await process_frame
-	check(main.scene.objects.size() == 2 and main.object_list.get_child_count() == 2, "delete")
+	editor.select(main.scene.objects[2])
+	editor.delete_selected()
+	check(main.scene.objects.size() == 2 and editor._object_box.get_child_count() == 2, "delete")
+	editor.undo()
+	check(main.scene.objects.size() == 3, "undo brings the object back")
+	editor.redo()
+	check(main.scene.objects.size() == 2, "redo deletes it again")
+	main._save_scene()
 	var saved := SceneObjects.new()
 	check(saved.load_file(main.scene_path) and saved.objects.size() == 2 and saved.objects[0].label == "Desk", "edits should be saved")
 
-	# An error leaves the objects alone and the screen usable.
+	# An error leaves the objects alone and the editor usable.
 	answer = {"result": 0, "code": 503, "body": PackedByteArray()}
 	main.scanner.transport = func(_r: Dictionary) -> Dictionary: return answer
-	await main._on_detect()
-	check(main.scene.objects.size() == 2 and main.status_label.text.contains("trouble") and not main.detect_button.disabled, "error handling")
+	await editor.scan_scene()
+	check(main.scene.objects.size() == 2 and main.status_label.text.contains("trouble") and not editor.busy, "error handling: " + main.status_label.text)
 	check(sent.size() == 1, "expected one request, got %d" % sent.size())
 
-	# Leaving mid-scan drops the late answer.
+	# Cancel: the scan stops waiting at once, nothing changes, and the editor works on.
 	main.scanner.transport = func(_r: Dictionary) -> Dictionary:
-		await create_timer(0.2).timeout
+		await create_timer(0.5).timeout
 		return {"result": 0, "code": 200, "body": _canned()}
-	main._on_detect()
+	editor.scan_scene()
+	await create_timer(0.1).timeout
+	check(editor.busy and editor._task_row.visible, "a running scan shows progress")
+	editor.cancel_task()
+	check(not editor.busy and main.status_label.text == "Cancelled.", "cancel")
+	await create_timer(0.7).timeout
+	check(main.scene.objects.size() == 2, "a cancelled scan's answer should be dropped")
+
+	# Leaving Create mid-scan drops the late answer too.
+	editor.scan_scene()
+	await create_timer(0.1).timeout
 	main._show_connect_step()
-	await create_timer(0.4).timeout
-	check(main.step == main.Step.CONNECT and main.scene.objects.size() == 2, "late answer should be ignored")
+	await create_timer(0.7).timeout
+	check(main.step == main.Step.CONNECT and main.scene.objects.size() == 2 and not editor.busy, "late answer should be ignored")

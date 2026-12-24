@@ -20,30 +20,51 @@ Design doc: see the project's "Projection mapping app: MVP design" document.
 
 **Milestone 2: scene scan.**
 
-- Take a still and let Gemini find the objects in it: names and outlines, drawn over the still
-  and on the projector.
-- Rename, hide or delete objects. They are saved and come back on the next start.
-- **Refine** asks Nano Banana 3 for a cutout of one object and uses it as a more exact outline.
-- **Scan without calibrating** on the first screen tries this with a webcam or a photo. Outlines
-  are then stretched over the projector rather than aligned to the real objects.
+- **Scan** sends a still to Gemini, which finds the objects in it: names and outlines, drawn over
+  the still and on the projector. A scan of a furnished room takes about 13 seconds.
+- **Skip calibration** on the first screen tries this with a webcam or a photo. Outlines are then
+  stretched over the projector rather than aligned to the real objects.
+- `SceneScanner.refine()` can ask Nano Banana 3 for a more exact cutout of one object; the editor
+  has no button for it yet.
 
 **Milestone 3: mapping editor.**
 
-- **Open mapping editor** (from the result or scan step) shows the still with the objects, the
-  object list on the left and the effect panel on the right. The projector shows the show live,
-  at its real resolution.
-- Choose what to work on three ways: click an object on the still, **draw** a new one (click to
-  place points, drag to move, right-click to delete, double-click or Enter to close; or draw
-  freehand), or **describe** it ("the vase on the left shelf") and Gemini finds it in the still.
+The app has two modes, switched at the top: **Setup** (connect, place the camera, calibrate) and
+**Create** (the editor). Once a calibration exists for the connected camera and projector, the app
+opens straight into Create; **Recalibrate** at the bottom goes back to Setup.
+
+- Layout: objects on the left (with their effects nested under them), the picture in the middle,
+  the effect gallery or the selected effect's settings on the right, show controls and the
+  projector's status along the bottom.
+- Pick what to work on three ways: click an object on the picture or in the list; **Draw** one
+  (corners snap to nearby objects' corners; click the first corner, double-click or Enter to
+  close; or freehand); or type it in the box under the picture.
+- The box under the picture understands one sentence: with nothing selected, "the vase on the left
+  shelf" finds it; with an object selected, "melt slowly in deep blue" sets its effect; "make the
+  armchair glow red" does both. It says what it understood, and the result stays editable.
 - 12 effects, each its own shader in `godot/effects/`: outline trace, fill and pulse, spotlight,
   wipe reveal, fire, melt, zoom pop, glitch, water ripple, smoke dissolve, growing vines and
-  collapsing bricks. Each has colour, speed, strength and 2–3 settings of its own; every change
-  shows on the projector at once.
-- Stack several effects on one object; reorder, mute or delete them.
-- **Describe the effect** in words ("melt it slowly in deep blue with a glowing outline") and
-  Gemini picks the effects and settings; you can still adjust them.
-- Play/pause, brightness, **B** for blackout, save and load named shows. Changes are saved as
-  you go and come back on the next start.
+  collapsing bricks. The gallery shows each one animated; hovering a card previews it on the
+  picture, clicking applies it. Each has colour, speed, strength and 2–3 settings of its own.
+- Stack several effects on one object; reorder, mute or delete them. **E** adjusts an outline's
+  corners (drag, click an edge to add one, right-click to remove one).
+- Gemini requests never block: the app shows progress and elapsed time, and **Cancel** stops them.
+- Every edit can be undone. Changes are saved as you go and the last show reopens on the next
+  start. **Shows** saves and loads named shows. **Lock** keeps outlines from being moved, drawn or
+  deleted during a show.
+- The bottom bar always shows where the output goes, and says how to fix a missing projector.
+
+| Key | Does |
+| --- | --- |
+| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo |
+| B | Blackout the projector |
+| Space | Play / pause |
+| L | Lock / unlock outlines |
+| P / F | Draw with corners / freehand |
+| E | Adjust the selected outline |
+| M | Mute the selected effect |
+| Delete | Delete the selected effect or object |
+| Esc | Cancel drawing, deselect |
 
 Next: galvo laser output, Android.
 
@@ -62,7 +83,7 @@ and fill it in. Git ignores `.env`; never commit it.
 
 Blank settings fall back to environment variables of the same name, then to the default.
 
-The still is sent to Google only when you press **Detect objects** or **Refine**. Requests ask
+The still is sent to Google only when you press **Scan** or describe an object that isn't outlined yet. Requests ask
 Google not to store it (`store: false`).
 
 ## Layout

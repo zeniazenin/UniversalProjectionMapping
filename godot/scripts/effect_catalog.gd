@@ -230,3 +230,80 @@ static func parse_describe(text: String) -> Dictionary:
 	if layers.is_empty():
 		return {"ok": false, "error": "Gemini suggested effects this app doesn't have. Try describing it differently."}
 	return {"ok": true, "layers": layers}
+
+
+# ---------------------------------------------------------------- one prompt box for everything
+
+const COMMAND_PROMPT := """You help someone projection-map a real room: a projector lights real objects with effects.
+Objects already outlined, by label (JSON): %s
+Selected now: %s
+They typed: "%s"
+Work out what it is about:
+- "target": which object. kind "selected" if it is about the selected object or names no object while one is selected; kind "existing" with "name" set to the exact label from the list when it names one of those objects; kind "find" with "name" set to a short description of the object to look for in the camera picture when it names an object that is not in the list; kind "none" when no object is named and nothing is selected.
+- "layers": the effects they want, if any (0 to 3). Available effects, with their parameters and ranges (JSON): %s
+Every layer has "effect", "speed" (0.1-4, 1 is normal; "slowly" means 0.3-0.6, "fast" 1.5-3), "strength" (0-1), "color" (always a 6-digit hex code like "#1840ff"; turn colour words into hex) and "params" as [{"name", "value"}]. Give each thing they ask for its own layer, the main effect first. Leave "layers" empty if they only named an object.
+- "summary": a few plain words saying what you understood, like "Find the vase, make it melt in blue".
+Answer with JSON only."""
+
+const COMMAND_SCHEMA := {
+	"type": "object",
+	"properties": {
+		"target": {"type": "object", "properties": {"kind": {"type": "string"}, "name": {"type": "string"}}, "required": ["kind"]},
+		"layers": DESCRIBE_SCHEMA["properties"]["layers"],
+		"summary": {"type": "string"},
+	},
+	"required": ["target", "layers"],
+}
+
+
+static func _catalog_json() -> String:
+	var catalog := []
+	for e in EFFECTS:
+		var params := []
+		for p in e.params:
+			params.append({"id": p.id, "name": p.name, "min": p.min, "max": p.max})
+		catalog.append({"id": e.id, "about": e.about, "params": params})
+	return JSON.stringify(catalog)
+
+
+## Interactions API body for the editor's prompt box. Text only; the picture goes only to
+## SceneScanner.find_object(), and only when the text names an object that isn't outlined yet.
+static func command_request(text: String, selected_label: String, labels: PackedStringArray) -> Dictionary:
+	return {
+		"model": Env.get_value("GEMINI_VISION_MODEL", SceneScanner.DEFAULT_VISION_MODEL),
+		"store": false,
+		"input": [{"type": "text", "text": COMMAND_PROMPT % [
+			JSON.stringify(Array(labels)), ("\"%s\"" % selected_label.replace("\"", "'")) if selected_label != "" else "nothing",
+			text.replace("\"", "'"), _catalog_json()]}],
+		"response_format": {"type": "text", "mime_type": "application/json", "schema": COMMAND_SCHEMA},
+	}
+
+
+## Model text -> {"ok": true, "kind": "selected|existing|find|none", "name", "layers", "summary"}
+## or {"ok": false, "error"}.
+static func parse_command(text: String) -> Dictionary:
+	var data = SceneScanner._extract_json(text)
+	if not data is Dictionary:
+		return {"ok": false, "error": "Gemini's answer couldn't be read. Try saying it differently."}
+	var target = data.get("target")
+	var kind := "none"
+	var target_name := ""
+	if target is Dictionary:
+		kind = str(target.get("kind", "none"))
+		target_name = str(target.get("name", "")).strip_edges()
+	if not kind in ["selected", "existing", "find", "none"]:
+		kind = "none"
+	if kind in ["existing", "find"] and target_name == "":
+		kind = "selected"
+	var layers := []
+	if data.get("layers") is Array:
+		for d in data.layers:
+			var layer := clean_layer(d)
+			if not layer.is_empty():
+				layers.append(layer)
+			if layers.size() >= MAX_LAYERS_PER_ANSWER:
+				break
+	if layers.is_empty() and kind in ["selected", "none"]:
+		return {"ok": false, "error": "I couldn't tell which object or effect you meant. Name an object, an effect, or both."}
+	return {"ok": true, "kind": kind, "name": target_name, "layers": layers,
+		"summary": str(data.get("summary", "")).strip_edges().left(140)}

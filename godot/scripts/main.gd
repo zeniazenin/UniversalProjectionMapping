@@ -1,14 +1,17 @@
-## Control window: setup wizard for connecting the camera and projector, running automatic
-## calibration and finding the objects in the scene. The projector gets its own fullscreen window (ProjectorOutput).
+## The control window. Two modes:
+##   Setup   connect the camera and projector, position the camera, calibrate (a wizard)
+##   Create  the mapping editor (MappingEditor): objects, effects, the show
+## With a valid saved calibration and the same camera and projector, it opens straight into
+## Create. The projector gets its own borderless window (ProjectorOutput).
 extends Control
 
 
-enum Step { CONNECT, PLACE, CAPTURE, RESULT, SCAN, MAP }
+enum Step { CONNECT, PLACE, CAPTURE, RESULT, MAP }
 
 const HINT_ICONS := {
-	"turn_left": "←", "turn_right": "→", "tilt_up": "↑", "tilt_down": "↓",
-	"move_back": "⤢", "move_closer": "⤡", "focus": "◎", "too_bright": "☀",
-	"too_dark": "☾", "not_found": "?", "no_camera": "…", "good": "✓",
+	"turn_left": "arrow_left", "turn_right": "arrow_right", "tilt_up": "arrow_up", "tilt_down": "arrow_down",
+	"move_back": "expand", "move_closer": "shrink", "focus": "focus", "too_bright": "sun",
+	"too_dark": "moon", "not_found": "help", "no_camera": "wait", "good": "check",
 }
 
 # Tests point these elsewhere so they never touch real data.
@@ -16,6 +19,8 @@ var calibration_path := "user://calibration.pmcal"
 var settings_path := "user://settings.cfg"
 var scene_path := "user://scene.json"
 var still_path := "user://scene_still.png"  # last still, so the mapping editor has one after a restart
+## Open Create mode at launch when the saved setup still fits. Tests turn it off.
+var auto_open_create := true
 
 var core: Object  # ProjectionCore from the GDExtension
 var projector: ProjectorOutput
@@ -28,21 +33,21 @@ var scene := SceneObjects.new()
 var camera_view: CameraView
 var step_labels: Array[Label] = []
 var panel: VBoxContainer
-var left_panel: VBoxContainer  # mapping editor only
 var editor: MappingEditor
+var setup_root: Control
+var setup_body: HBoxContainer
+var mode_setup: Button
+var mode_create: Button
+var editor_toolbar: Control
 var status_label: Label
 var screen_select: OptionButton
 var camera_select: OptionButton
 var camera_url: LineEdit
 var pattern_delay: SpinBox
-var hint_icon: Label
+var hint_icon: TextureRect
 var hint_text: Label
 var start_button: Button
 var progress: ProgressBar
-var capture_button: Button
-var detect_button: Button
-var busy_row: VBoxContainer
-var object_list: VBoxContainer
 
 var _preview_accum := 0.0
 var _analysis_accum := 0.0
@@ -58,13 +63,14 @@ var _last_camera_item := -1
 var preview_on_connect_step := true
 const FILE_ITEM := "@file"
 const URL_ITEM := "@url"
-var _still: Image            # the still being scanned; freezes the preview
+var _still: Image            # the picture objects are placed on; freezes the preview
 var _use_calibration := true
-var _scan_busy := false
-var _scan_token := 0         # goes up when a scan is abandoned, so late answers are dropped
+var _taking_still := false
 
 
 func _ready() -> void:
+	_apply_ui_scale()
+	theme = UI.make_theme()
 	settings.load(settings_path)
 	# .env wins over what was used last time, so editing it always has an effect at startup.
 	_source = Env.get_value("CAMERA_SOURCE", settings.get_value("setup", "camera", "0"))
@@ -72,7 +78,6 @@ func _ready() -> void:
 	var env_screen := Env.get_value("PROJECTOR_SCREEN")
 	if env_screen.is_valid_int():
 		_screen = maxi(0, env_screen.to_int() - 1)
-	_build_layout()
 	projector = ProjectorOutput.new()
 	add_child(projector)
 	projector.hide()
@@ -84,6 +89,7 @@ func _ready() -> void:
 	editor = MappingEditor.new()
 	editor.main = self
 	add_child(editor)
+	_build_layout()
 
 	if not ClassDB.class_exists("ProjectionCore"):
 		_set_status("The vision extension isn't built yet. See README: build gdextension, then restart.", true)
@@ -91,10 +97,65 @@ func _ready() -> void:
 		return
 	core = ClassDB.instantiate("ProjectionCore")
 	scanner.core = core
+	scene.load_file(scene_path)
+	editor.show_name = settings.get_value("create", "show", "")
+	if FileAccess.file_exists(still_path):
+		_still = Image.load_from_file(ProjectSettings.globalize_path(still_path))
 	if core.load_calibration(calibration_path):
 		var info: Dictionary = core.calibration_info()
 		_set_status("Loaded saved calibration (%.2f px error, %d%% measured)." % [info.rms_error, int(info.coverage * 100)])
-	_show_connect_step()
+	var why := _why_not_create()
+	if auto_open_create and why == "":
+		_start_map_step(true)
+	else:
+		_show_connect_step()
+		if auto_open_create and core.has_calibration():
+			_set_status(why, true)
+
+
+## Why the saved setup can't be used as it is ("" when it can): Create opens directly only then.
+func _why_not_create() -> String:
+	if not core.has_calibration():
+		return "Not calibrated yet."
+	if _source == "sim":
+		return ""
+	if _source.is_valid_int():
+		if _source.to_int() >= core.list_cameras().size() or core.list_cameras()[_source.to_int()] == "":
+			return "The camera used for calibration isn't connected. Plug it in, or pick another camera and recalibrate."
+	var screens := DisplayServer.get_screen_count()
+	if screens < 2 or _screen >= screens:
+		return "The projector isn't connected as a second screen. Plug it in, press Win+P and choose Extend."
+	var want := Vector2i(core.calibration_info().projector_size)
+	if _native_size(_screen) != want:
+		return "The projector's resolution changed since calibrating (%d × %d before). Recalibrate so effects line up." % [want.x, want.y]
+	return ""
+
+
+## Window scale from the screen's DPI, so the UI is the same physical size on a 200% laptop panel.
+func _apply_ui_scale() -> void:
+	var f := 1.0
+	var forced := OS.get_environment("PM_UI_SCALE")
+	if forced.is_valid_float():
+		f = forced.to_float()
+	elif DisplayServer.get_name() != "headless":
+		var dpi := DisplayServer.screen_get_dpi(DisplayServer.window_get_current_screen())
+		f = clampf(snappedf(dpi / 96.0, 0.25), 1.0, 3.0)
+	UI.scale = f
+	var win := get_window()
+	win.content_scale_factor = f
+	if DisplayServer.get_name() == "headless":
+		return
+	var usable := DisplayServer.screen_get_usable_rect(win.current_screen)
+	var want := Vector2i(Vector2(1440, 900) * f)
+	var fit := Vector2i(Vector2(usable.size) * 0.92)
+	win.min_size = Vector2i(Vector2(1180, 680) * f).min(usable.size)
+	if OS.get_environment("PM_WINDOW").contains("x"):
+		var parts := OS.get_environment("PM_WINDOW").split("x")
+		want = Vector2i(Vector2(parts[0].to_int(), parts[1].to_int()) * f)
+		win.min_size = Vector2i.ZERO
+		fit = usable.size
+	win.size = want.min(fit)
+	win.position = usable.position + (usable.size - win.size) / 2
 
 
 func _process(delta: float) -> void:
@@ -107,7 +168,7 @@ func _process(delta: float) -> void:
 			_set_status(core.camera_error(), true)
 		return
 	_preview_accum += delta
-	if _still == null and _preview_accum >= 1.0 / 15.0:  # 15 fps preview is plenty and keeps the UI light
+	if step != Step.MAP and _preview_accum >= 1.0 / 15.0:  # 15 fps preview is plenty and keeps the UI light
 		_preview_accum = 0.0
 		var frame: Image = core.get_camera_frame()
 		if frame:
@@ -120,10 +181,12 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and step == Step.MAP:
+		if editor.handle_key(event):
+			get_viewport().set_input_as_handled()
+		return
 	# Panic key: black out the projector immediately.
-	if event is InputEventKey and event.pressed and event.keycode == KEY_B and step == Step.MAP:
-		editor.toggle_blackout()
-	elif event is InputEventKey and event.pressed and event.keycode == KEY_B:
+	if event is InputEventKey and event.pressed and event.keycode == KEY_B:
 		projector.show_black()
 		_set_status("Projector blacked out. Continue a step to show content again.")
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and _capturing:
@@ -136,53 +199,84 @@ func _build_layout() -> void:
 	var root := PanelContainer.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(root)
-	var margin := MarginContainer.new()
+	var outer := UI.vbox(0)
+	root.add_child(outer)
+
+	# Top bar: name, Setup / Create, and Create's undo, redo and lock.
+	var top := UI.panel(UI.SURFACE, 0, Vector4(16, 6, 12, 6))
+	outer.add_child(top)
+	var bar := UI.hbox(8)
+	top.add_child(bar)
+	var title := UI.label("Projection Mapper", UI.FONT + 2)
+	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	bar.add_child(title)
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(16, 0)
+	bar.add_child(gap)
+	var group := ButtonGroup.new()
+	mode_setup = UI.button("Setup", "settings", "FlatButton", "Connect, position and calibrate the camera and projector")
+	mode_create = UI.button("Create", "sparkle", "FlatButton", "Choose objects and give them effects")
+	for b in [mode_setup, mode_create]:
+		b.toggle_mode = true
+		b.button_group = group
+		bar.add_child(b)
+	mode_setup.pressed.connect(func(): set_mode("setup"))
+	mode_create.pressed.connect(func(): set_mode("create"))
+	bar.add_child(UI.spacer())
+	editor_toolbar = editor.build_toolbar()
+	editor_toolbar.hide()
+	bar.add_child(editor_toolbar)
+
+	# Setup: the wizard.
+	var setup_margin := MarginContainer.new()
 	for side in ["left", "right", "top", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 20)
-	root.add_child(margin)
-	var outer := VBoxContainer.new()
-	outer.add_theme_constant_override("separation", 16)
-	margin.add_child(outer)
-
-	var title := Label.new()
-	title.text = "Projection Mapper · Setup"
-	title.add_theme_font_size_override("font_size", 26)
-	outer.add_child(title)
-
-	var steps_row := HBoxContainer.new()
-	steps_row.add_theme_constant_override("separation", 28)
-	outer.add_child(steps_row)
-	for name in ["1  Connect", "2  Position camera", "3  Calibrate", "4  Check result", "5  Scan scene", "6  Mapping"]:
-		var l := Label.new()
-		l.text = name
-		l.add_theme_font_size_override("font_size", 18)
+		setup_margin.add_theme_constant_override("margin_" + side, 24 if side != "top" else 16)
+	setup_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer.add_child(setup_margin)
+	setup_root = setup_margin
+	var sv := UI.vbox(16)
+	setup_margin.add_child(sv)
+	var steps_row := UI.hbox(32)
+	sv.add_child(steps_row)
+	for name in ["1  Connect", "2  Position camera", "3  Calibrate", "4  Check result"]:
+		var l := UI.label(name, UI.FONT + 1, UI.TEXT_FAINT)
 		steps_row.add_child(l)
 		step_labels.append(l)
-
-	var body := HBoxContainer.new()
-	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 20)
-	outer.add_child(body)
-
+	setup_body = UI.hbox(24)
+	setup_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sv.add_child(setup_body)
 	camera_view = CameraView.new()
 	camera_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	camera_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_panel = VBoxContainer.new()
-	left_panel.custom_minimum_size = Vector2(300, 0)
-	left_panel.add_theme_constant_override("separation", 10)
-	left_panel.hide()
-	body.add_child(left_panel)
-	body.add_child(camera_view)
+	setup_body.add_child(camera_view)
+	panel = UI.vbox(12)
+	panel.custom_minimum_size = Vector2(360, 0)
+	setup_body.add_child(panel)
+	status_label = UI.label("", UI.FONT_SMALL, UI.TEXT_DIM, true)
+	sv.add_child(status_label)
 
-	panel = VBoxContainer.new()
-	panel.custom_minimum_size = Vector2(380, 0)
-	panel.add_theme_constant_override("separation", 14)
-	body.add_child(panel)
+	# Create: the editor.
+	outer.add_child(editor.build())
 
-	status_label = Label.new()
-	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status_label.add_theme_color_override("font_color", Color(0.7, 0.72, 0.78))
-	outer.add_child(status_label)
+
+## Switches between the Setup wizard and the Create editor.
+func set_mode(mode: String) -> void:
+	if mode == "create":
+		if core == null:
+			return
+		_start_map_step(core.has_calibration())
+	elif step == Step.MAP:
+		_show_connect_step()
+
+
+func _show_mode(create: bool) -> void:
+	setup_root.visible = not create
+	editor_toolbar.visible = create
+	mode_create.set_pressed_no_signal(create)
+	mode_setup.set_pressed_no_signal(not create)
+	if not create:
+		MappingEditor._reparent(camera_view, setup_body)
+		setup_body.move_child(camera_view, 0)
 
 
 func _clear_panel() -> void:
@@ -191,27 +285,17 @@ func _clear_panel() -> void:
 
 
 func _heading(text: String) -> void:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_size_override("font_size", 20)
-	panel.add_child(l)
+	panel.add_child(UI.label(text, UI.FONT_TITLE + 2))
 
 
 func _paragraph(text: String) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.add_theme_color_override("font_color", Color(0.78, 0.8, 0.85))
+	var l := UI.label(text, UI.FONT, UI.TEXT_DIM, true)
 	panel.add_child(l)
 	return l
 
 
 func _button(text: String, primary: bool, callback: Callable) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.custom_minimum_size = Vector2(0, 48)  # large touch targets, same layout works on tablets
-	if primary:
-		b.add_theme_font_size_override("font_size", 18)
+	var b := UI.button(text, "", "PrimaryButton" if primary else "")
 	b.pressed.connect(callback)
 	panel.add_child(b)
 	return b
@@ -221,21 +305,19 @@ func _set_step(s: Step) -> void:
 	if s != Step.MAP and editor:
 		editor.close()
 	step = s
-	_scan_token += 1
-	_scan_busy = false
-	scanner.cancel()
-	_still = null
-	if s != Step.SCAN:
+	_show_mode(s == Step.MAP)
+	if s != Step.MAP:
 		camera_view.set_objects([] as Array[Dictionary])
 	for i in step_labels.size():
 		var active := i == int(s)
-		step_labels[i].add_theme_color_override("font_color",
-			Color(0.35, 0.75, 1.0) if active else Color(0.5, 0.52, 0.58))
+		step_labels[i].add_theme_color_override("font_color", UI.ACCENT if active else UI.TEXT_FAINT)
 
 
 func _set_status(text: String, error := false) -> void:
 	status_label.text = text
-	status_label.add_theme_color_override("font_color", Color(1, 0.5, 0.45) if error else Color(0.7, 0.72, 0.78))
+	status_label.add_theme_color_override("font_color", UI.DANGER if error else UI.TEXT_DIM)
+	if step == Step.MAP and editor.is_open():
+		editor._say(text, error)
 
 
 # ---------------------------------------------------------------- step 1: connect
@@ -259,6 +341,9 @@ func _show_connect_step() -> void:
 		screen_select.add_item("Screen 1", 0)
 	screen_select.select(clampi(_screen, 0, screen_select.item_count - 1))
 	panel.add_child(screen_select)
+	if DisplayServer.get_screen_count() < 2:
+		var warn := UI.label("Only this screen is connected. Plug in the projector, then press Win+P and choose Extend (not Duplicate). It will appear here.", UI.FONT_SMALL, UI.WARN, true)
+		panel.add_child(warn)
 
 	var cam_label := Label.new()
 	cam_label.text = "Camera"
@@ -273,7 +358,9 @@ func _show_connect_step() -> void:
 	camera_select.item_selected.connect(_on_camera_item)
 	cam_row.add_child(camera_select)
 	var refresh := Button.new()
-	refresh.text = "↻"
+	refresh.icon = UI.icon("refresh")
+	refresh.theme_type_variation = "FlatButton"
+	refresh.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	refresh.tooltip_text = "Look for cameras again (after plugging one in)"
 	refresh.custom_minimum_size = Vector2(44, 44)
 	refresh.pressed.connect(func():
@@ -288,10 +375,13 @@ func _show_connect_step() -> void:
 	panel.add_child(camera_url)
 	_fill_camera_list()
 
-	_button("Connect", true, _on_connect)
-	_button("Scan without calibrating", false, _on_scan_uncalibrated)
+	_button("Connect and calibrate", true, _on_connect)
 	if core and core.has_calibration():
-		_button("Use saved calibration", false, func(): _show_result_step(core.calibration_info()))
+		_button("Use the saved calibration", false, func():
+			_save_connection()
+			_start_map_step(true))
+	var skip := _button("Skip calibration", false, _on_scan_uncalibrated)
+	skip.tooltip_text = "Try the editor with a webcam or a photo. Effects are stretched over the projector instead of lining up with real objects."
 	if core and preview_on_connect_step and _source != "" and _source != URL_ITEM:
 		_open_camera(_source)  # live preview straight away
 
@@ -395,7 +485,7 @@ func _on_scan_uncalibrated() -> void:
 		_set_status("The vision extension isn't loaded, so the camera can't be opened.", true)
 		return
 	_save_connection()
-	_start_scan_step(false)
+	_start_map_step(false)
 
 
 func _save_connection() -> void:
@@ -417,6 +507,8 @@ func _open_camera(source: String) -> bool:
 		_set_status(core.camera_error(), true)
 		return false
 	_open_source = source
+	if status_label.text == "Opening camera…":
+		_set_status("")
 	return true
 
 
@@ -456,9 +548,10 @@ func _show_place_step() -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 14)
 	panel.add_child(row)
-	hint_icon = Label.new()
-	hint_icon.add_theme_font_size_override("font_size", 56)
-	hint_icon.custom_minimum_size = Vector2(70, 0)
+	hint_icon = TextureRect.new()
+	hint_icon.custom_minimum_size = Vector2(56, 56)
+	hint_icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	hint_icon.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	row.add_child(hint_icon)
 	hint_text = Label.new()
 	hint_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -497,7 +590,8 @@ func _update_placement() -> void:
 	var r: Dictionary = core.analyze_placement()
 	var first: Dictionary = r.hints[0]
 	var ready: bool = r.get("ready", false)
-	hint_icon.text = HINT_ICONS.get(first.kind, "•")
+	hint_icon.texture = UI.icon(HINT_ICONS.get(first.kind, "help"), 48)
+	hint_icon.modulate = UI.GOOD if ready else UI.WARN
 	var lines := PackedStringArray()
 	for h in r.hints:
 		lines.append(h.text)
@@ -587,149 +681,12 @@ func _show_result_step(result: Dictionary) -> void:
 	_paragraph("The projector shows the measured area in green. Saved, so you won't need to redo this unless the camera or projector moves.")
 	if projector.visible:
 		projector.show_image(core.calibration_coverage_image())
-	_button("Continue to scene scan", true, _start_scan_step.bind(true))
-	_button("Open mapping editor", false, _start_map_step.bind(true))
-	_button("Recalibrate", false, func():
+	_button("Start creating", true, _start_map_step.bind(true))
+	_button("Calibrate again", false, func():
 		if core.is_camera_open():
 			_show_place_step()
 		else:
 			_show_connect_step())
-
-
-# ---------------------------------------------------------------- step 5: scan scene
-
-func _start_scan_step(use_calibration: bool) -> void:
-	if not _open_camera(_source):
-		return
-	_use_calibration = use_calibration and core.has_calibration()
-	var screen := _screen
-	if not projector.visible and DisplayServer.get_screen_count() > 1 and screen < DisplayServer.get_screen_count() \
-			and screen != DisplayServer.window_get_current_screen():
-		_show_projector(screen)
-	core.set_auto_exposure(true)
-	_show_scan_step()
-
-
-func _show_scan_step() -> void:
-	_set_step(Step.SCAN)
-	_clear_panel()
-	_heading("Scan the scene")
-	_paragraph("Take a still of the scene, then let Gemini find the objects in it. The still is sent to Google when you press Detect objects or Refine."
-		+ ("" if _use_calibration else "\n\nNot calibrated: outlines on the projector won't line up with the real objects."))
-	capture_button = _button("Capture still", true, _on_capture_still)
-	detect_button = _button("Detect objects", true, _on_detect)
-	_button("Open mapping editor", true, _start_map_step.bind(_use_calibration))
-	busy_row = VBoxContainer.new()
-	var spinner := ProgressBar.new()
-	spinner.indeterminate = true
-	spinner.custom_minimum_size = Vector2(0, 12)
-	spinner.show_percentage = false
-	busy_row.add_child(spinner)
-	panel.add_child(busy_row)
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	panel.add_child(scroll)
-	object_list = VBoxContainer.new()
-	object_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(object_list)
-	_button("Back", false, func():
-		if core.has_calibration() and _use_calibration:
-			_show_result_step(core.calibration_info())
-		else:
-			_show_connect_step())
-
-	if scene.objects.is_empty() and scene.load_file(scene_path) and not scene.objects.is_empty():
-		_set_status("Loaded %d saved objects." % scene.objects.size())
-	elif not SceneScanner.has_key() and not scanner.transport.is_valid():
-		_set_status(SceneScanner.missing_key_message(), true)
-	else:
-		_set_status("Ready to scan.")
-	_remap_objects()
-	_objects_changed(false)
-	_refresh_object_list()
-
-
-func _set_scan_busy(busy: bool) -> void:
-	_scan_busy = busy
-	capture_button.disabled = busy
-	detect_button.disabled = busy or _still == null
-	busy_row.visible = busy
-	for b in object_list.find_children("*", "Button", true, false):
-		b.disabled = busy or (b.has_meta("needs_still") and _still == null)
-
-
-func _on_capture_still() -> void:
-	var token := _scan_token
-	_still = null
-	_set_scan_busy(true)
-	_set_status("Taking a still…")
-	if not _is_still_file(_open_source):
-		# Light the scene with the projector, give auto exposure time to settle, then take a fresh frame.
-		projector.show_image(_white_image())
-		await get_tree().create_timer(1.0).timeout
-		var target: int = core.get_frame_id() + 2
-		var waited := 0.0
-		while token == _scan_token and core.get_frame_id() < target and waited < 3.0:
-			await get_tree().process_frame
-			waited += get_process_delta_time()
-		if token != _scan_token:
-			return
-		if core.get_frame_id() < target:
-			_objects_changed(false)
-			_set_scan_busy(false)
-			_set_status("The camera stopped sending frames. %s" % core.camera_error(), true)
-			return
-	var frame: Image = core.get_camera_frame()
-	_objects_changed(false)  # puts the outlines back on the projector
-	if frame:
-		_still = frame
-		_still.save_png(still_path)
-		camera_view.set_frame(_still)
-		_set_status("Still taken (%d × %d). Press Detect objects to scan it." % [_still.get_width(), _still.get_height()])
-	else:
-		_set_status("The camera hasn't sent a picture yet. Try again.", true)
-	_set_scan_busy(false)
-
-
-func _on_detect() -> void:
-	var token := _scan_token
-	var still := _still
-	_set_scan_busy(true)
-	_set_status("Looking for objects. This can take a minute…")
-	var result := await scanner.scan(still)
-	if token != _scan_token:
-		return
-	if result.ok:
-		scene.clear()
-		scene.image_size = still.get_size()
-		for o in result.objects:
-			scene.add(o.label, o.outline, PackedVector2Array())
-		_remap_objects()
-		_objects_changed(true)
-		_refresh_object_list()
-		if scene.objects.size() > 0:
-			_set_status("Found %d objects. Rename, hide or delete them in the list." % scene.objects.size())
-	else:
-		_set_status(result.error, true)
-	_set_scan_busy(false)
-
-
-func _on_refine(object: Dictionary) -> void:
-	var token := _scan_token
-	_set_scan_busy(true)
-	_set_status("Refining %s with Nano Banana 3…" % object.label)
-	var result := await scanner.refine(_still, object.label, object.camera)
-	if token != _scan_token:
-		return
-	if result.ok:
-		object.camera = result.outline
-		_remap_objects()
-		_objects_changed(true)
-		_set_status("Refined %s." % object.label)
-	else:
-		_set_status(result.error, true)
-	_set_scan_busy(false)
 
 
 ## Recomputes projector outlines from the camera ones, so a new calibration applies to old objects.
@@ -751,12 +708,15 @@ func _camera_to_projector(points: PackedVector2Array) -> PackedVector2Array:
 	return stretched
 
 
-# ---------------------------------------------------------------- step 6: mapping editor
+# ---------------------------------------------------------------- Create mode
 
 func _start_map_step(use_calibration: bool) -> void:
-	# The editor works from the saved still, so a camera is optional here.
-	if not core.is_camera_open() and _source != "":
+	if core == null:
+		return
+	# The editor works from the saved picture, so the camera is only needed for a new one.
+	if not core.is_camera_open() and _source != "" and not _source.begins_with("@"):
 		_open_camera(_source)
+	core.set_auto_exposure(true)
 	_use_calibration = use_calibration and core.has_calibration()
 	var screens := DisplayServer.get_screen_count()
 	if screens > 1 and _screen < screens and _screen != DisplayServer.window_get_current_screen() \
@@ -767,117 +727,89 @@ func _start_map_step(use_calibration: bool) -> void:
 
 func _show_map_step() -> void:
 	_set_step(Step.MAP)
-	_clear_panel()
 	if scene.objects.is_empty():
 		scene.load_file(scene_path)
-	if _still == null and FileAccess.file_exists(still_path):
-		_still = Image.load_from_file(ProjectSettings.globalize_path(still_path))
-	if _still != null:
-		camera_view.set_frame(_still)
-		if scene.image_size.x < 1:
-			scene.image_size = _still.get_size()
+	if _still != null and scene.image_size.x < 1:
+		scene.image_size = _still.get_size()
 	_remap_objects()
-	editor.open(left_panel, panel)
+	editor.open()
 	if _use_calibration and scene.projector_size != projector.resolution():
-		_set_status("The calibration was made for a %d × %d projector, but it is now %d × %d. Recalibrate so effects line up."
+		editor._say("The calibration was made for a %d × %d projector, but it is now %d × %d. Recalibrate so effects line up."
 			% [scene.projector_size.x, scene.projector_size.y, projector.resolution().x, projector.resolution().y], true)
-	elif _still == null:
-		_set_status("No still yet: press Take a new still on the left.")
-	elif scene.objects.is_empty():
-		_set_status("No objects yet: draw one or describe it on the left.")
-	else:
-		_set_status("Pick an object, then describe or add an effect.%s" % ("" if _use_calibration else " Not calibrated: effects won't line up exactly."))
+	elif not _use_calibration:
+		editor._say("Not calibrated: effects are stretched over the projector and won't line up with real objects. Recalibrate at the bottom right.")
 
 
-## Takes a fresh still from inside the editor (the projector goes white for a moment).
-func _on_map_capture() -> void:
-	if not core.is_camera_open() and not _open_camera(_source):
-		return
-	_set_status("Taking a still…")
-	projector.show_image(_white_image())
-	await get_tree().create_timer(1.0).timeout
-	var target: int = core.get_frame_id() + 2
-	var waited := 0.0
-	while step == Step.MAP and core.get_frame_id() < target and waited < 3.0:
-		await get_tree().process_frame
-		waited += get_process_delta_time()
-	if step != Step.MAP:
-		return
+## Lights the scene with the projector and takes a fresh picture. False if the camera failed.
+func take_still() -> bool:
+	if _taking_still:
+		return false
+	if core == null or (not core.is_camera_open() and not _open_camera(_source)):
+		_set_status("No camera is open. Connect one in Setup.", true)
+		return false
+	_taking_still = true
+	_set_status("Taking a picture…")
+	if not _is_still_file(_open_source):
+		projector.show_image(_white_image())
+		await get_tree().create_timer(1.0).timeout
+		var target: int = core.get_frame_id() + 2
+		var waited := 0.0
+		while core.get_frame_id() < target and waited < 3.0:
+			await get_tree().process_frame
+			waited += get_process_delta_time()
+		if core.get_frame_id() < target:
+			_taking_still = false
+			_set_status("The camera stopped sending pictures. %s" % core.camera_error(), true)
+			return false
 	var frame: Image = core.get_camera_frame()
-	if frame == null or core.get_frame_id() < target:
-		_set_status("The camera hasn't sent a picture. %s" % core.camera_error(), true)
-		editor._show_output()
-		return
+	_taking_still = false
+	if frame == null:
+		_set_status("The camera hasn't sent a picture yet. Try again.", true)
+		return false
 	_still = frame
 	_still.save_png(still_path)
 	camera_view.set_frame(_still)
-	editor.renderer.set_scene_image(editor.projector_still())
-	editor._show_output()
-	_set_status("New still taken.")
+	if scene.objects.is_empty():
+		scene.image_size = _still.get_size()
+	_set_status("Picture taken.")
+	return true
 
 
-## Redraws the outlines in the preview and on the projector.
-func _objects_changed(save: bool) -> void:
-	camera_view.set_objects(scene.objects)
-	projector.show_image(scene.render(core))
-	if save:
-		_save_scene()
+## Where the show goes, for the editor's status bar: {"ok", "text", "help"}.
+func output_status() -> Dictionary:
+	var screens := DisplayServer.get_screen_count()
+	if screens < 2:
+		return {"ok": false, "text": "No projector found: plug it in, then Win+P → Extend",
+			"help": "Windows sees only one screen. If the projector is plugged in, Windows is probably duplicating this screen: press Win+P and choose Extend. Then press Recalibrate if the projector moved."}
+	if not projector.visible:
+		return {"ok": false, "text": "Projector output is off: press Recalibrate to set it up",
+			"help": "The output window isn't open. Setup picks the projector's screen."}
+	if projector.current_screen == DisplayServer.window_get_current_screen():
+		return {"ok": false, "text": "Output is on this screen, not the projector",
+			"help": "Pick the projector's screen in Setup, or move this window to the other screen."}
+	var res := projector.resolution()
+	var cal := ""
+	if _use_calibration and core.has_calibration():
+		cal = "  ·  calibrated"
+	else:
+		cal = "  ·  not calibrated"
+	return {"ok": true, "text": "Screen %d  ·  %d × %d%s" % [projector.current_screen + 1, res.x, res.y, cal],
+		"help": "The show goes to screen %d at its full resolution." % (projector.current_screen + 1)}
+
+
+func recalibrate() -> void:
+	_show_connect_step()
+
+
+func remember_show(show: String) -> void:
+	settings.set_value("create", "show", show)
+	settings.save(settings_path)
 
 
 func _save_scene() -> void:
 	var err := scene.save(scene_path)
 	if err != OK:
 		_set_status("Couldn't save the objects (%s)." % error_string(err), true)
-
-
-func _refresh_object_list() -> void:
-	for c in object_list.get_children():
-		object_list.remove_child(c)
-		c.queue_free()
-	for o in scene.objects:
-		object_list.add_child(_object_row(o))
-	_set_scan_busy(_scan_busy)
-
-
-func _object_row(o: Dictionary) -> Control:
-	var row := HBoxContainer.new()
-	var swatch := ColorRect.new()
-	swatch.color = o.color
-	swatch.custom_minimum_size = Vector2(10, 36)
-	row.add_child(swatch)
-	var label_edit := LineEdit.new()
-	label_edit.text = o.label
-	label_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	label_edit.text_changed.connect(func(t: String):
-		o.label = t
-		camera_view.queue_redraw()
-		_save_scene())
-	row.add_child(label_edit)
-	var hide_button := Button.new()
-	hide_button.text = "Hide" if o.visible else "Show"
-	hide_button.pressed.connect(func():
-		o.visible = not o.visible
-		hide_button.text = "Hide" if o.visible else "Show"
-		_objects_changed(true))
-	row.add_child(hide_button)
-	var refine_button := Button.new()
-	refine_button.text = "Refine"
-	refine_button.tooltip_text = "Get a more exact outline from Nano Banana 3. Each use is a paid image request."
-	refine_button.set_meta("needs_still", true)
-	refine_button.pressed.connect(_on_refine.bind(o))
-	row.add_child(refine_button)
-	var delete_button := Button.new()
-	delete_button.text = "Delete"
-	delete_button.pressed.connect(func():
-		# By identity: two objects can hold equal values.
-		for i in scene.objects.size():
-			if is_same(scene.objects[i], o):
-				scene.objects.remove_at(i)
-				break
-		_objects_changed(true)
-		_refresh_object_list.call_deferred())
-	row.add_child(delete_button)
-	return row
 
 
 func _white_image() -> Image:

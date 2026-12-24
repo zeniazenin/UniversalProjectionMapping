@@ -12,6 +12,7 @@ func _init() -> void:
 	main.scene_path = "user://test_scene.json"
 	main.still_path = "user://test_still.png"
 	main.preview_on_connect_step = false
+	main.auto_open_create = false
 	root.add_child(main)
 	_run.call_deferred()
 
@@ -56,11 +57,10 @@ func _scan() -> bool:
 	main.scanner.transport = func(_r: Dictionary) -> Dictionary:
 		return {"result": 0, "code": 200, "body": JSON.stringify({"steps": [
 			{"type": "model_output", "content": [{"type": "text", "text": answer}]}]}).to_utf8_buffer()}
-	main._start_scan_step(true)
-	await main._on_capture_still()
-	await main._on_detect()
+	main._start_map_step(true)
+	await main.editor.scan_scene()
 	print("scan: step=%d objects=%d status='%s'" % [main.step, main.scene.objects.size(), main.status_label.text])
-	if main.step != 4 or main.scene.objects.size() != 1:
+	if main.step != main.Step.MAP or main.scene.objects.size() != 1:
 		return false
 	var worst := 0.0
 	for corner in [Vector2(0, 0), Vector2(1920, 0), Vector2(1920, 1080), Vector2(0, 1080)]:

@@ -16,6 +16,8 @@ const DEFAULT_VISION_MODEL := "gemini-helium"
 const DEFAULT_IMAGE_MODEL := "gemini-nano-banana-3"
 const MAX_IMAGE_SIDE := 1024
 const MAX_OBJECTS := 25
+## "low" scans a room in ~13 s with the same outlines as "high" (~60 s); "minimal" loses detail on thin shapes.
+const SCAN_THINKING := "low"
 const TIMEOUT_S := 180.0
 const MIN_REFINE_OVERLAP := 0.5  # below this the cutout shows something else, or it moved
 
@@ -57,14 +59,21 @@ var core: Object  # ProjectionCore
 ## {"result", "code", "body"} like the real request.
 var transport := Callable()
 
-var _http: HTTPRequest
+## Requests in flight, each with its own HTTPRequest, so several can run at once.
+var _jobs: Array[_Job] = []
 
 
-func _ready() -> void:
-	_http = HTTPRequest.new()
-	_http.timeout = TIMEOUT_S
-	_http.max_redirects = 0  # never forward the key to another host
-	add_child(_http)
+class _Job:
+	signal done(response: Dictionary)
+	var http: HTTPRequest
+	var finished := false
+	var response := {}
+
+	func finish(r: Dictionary) -> void:
+		if not finished:
+			finished = true
+			response = r
+			done.emit(r)
 
 
 static func has_key() -> bool:
@@ -75,10 +84,16 @@ static func missing_key_message() -> String:
 	return "Add your Gemini key to .env: open %s and fill in GEMINI_API_KEY." % Env.file_path()
 
 
-## Stops a running request. The scan() or refine() waiting for it never returns.
+## Stops every running request. Each waiting call returns {"ok": false, "cancelled": true}.
 func cancel() -> void:
-	if _http:
-		_http.cancel_request()
+	for job in _jobs.duplicate():
+		if job.http:
+			job.http.cancel_request()
+		job.finish({"cancelled": true})
+
+
+func busy() -> bool:
+	return not _jobs.is_empty()
 
 
 ## Returns {"ok": true, "objects": [{"label", "box": Rect2i, "outline": PackedVector2Array}]}
@@ -143,7 +158,7 @@ static func scan_request(image: Image) -> Dictionary:
 			{"type": "image", "mime_type": "image/jpeg", "data": encode_jpeg(image)},
 		],
 		"response_format": {"type": "text", "mime_type": "application/json", "schema": SCAN_SCHEMA},
-		"generation_config": {"thinking_level": "high"},
+		"generation_config": {"thinking_level": SCAN_THINKING},
 	}
 
 
@@ -214,21 +229,43 @@ static func pad_image(image: Image, canvas: Vector2i) -> Image:
 
 
 func _send(body: Dictionary) -> Dictionary:
-	var response: Dictionary
+	var job := _Job.new()
+	_jobs.append(job)
 	if transport.is_valid():
-		response = await transport.call(body)
+		_run_transport(job, body)
 	else:
 		var key := Env.get_value("GEMINI_API_KEY")
 		if key == "":
+			_jobs.erase(job)
 			return _error(missing_key_message())
+		job.http = HTTPRequest.new()
+		job.http.timeout = TIMEOUT_S
+		job.http.max_redirects = 0  # never forward the key to another host
+		add_child(job.http)
+		job.http.request_completed.connect(func(result: int, code: int, _h, data: PackedByteArray):
+			job.finish({"result": result, "code": code, "body": data}))
 		var headers := PackedStringArray([
 			"Content-Type: application/json", "Api-Revision: " + API_REVISION, "x-goog-api-key: " + key])
-		var err := _http.request(ENDPOINT, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
+		var err := job.http.request(ENDPOINT, headers, HTTPClient.METHOD_POST, JSON.stringify(body))
 		if err != OK:
-			return _error("Couldn't start the request to Gemini (%s)." % error_string(err))
-		var r: Array = await _http.request_completed
-		response = {"result": r[0], "code": r[1], "body": r[3]}
+			job.finish({"result": HTTPRequest.RESULT_CANT_CONNECT, "code": 0, "body": PackedByteArray(),
+				"error": "Couldn't start the request to Gemini (%s)." % error_string(err)})
+	if not job.finished:
+		await job.done
+	var response := job.response
+	_jobs.erase(job)
+	if job.http:
+		job.http.queue_free()
+	if response.get("cancelled", false):
+		return {"ok": false, "cancelled": true, "error": "Cancelled."}
+	if response.has("error"):
+		return _error(response.error)
 	return read_reply(response.result, response.code, response.body)
+
+
+func _run_transport(job: _Job, body: Dictionary) -> void:
+	var response: Dictionary = await transport.call(body)
+	job.finish(response)
 
 
 # ---------------------------------------------------------------- responses
