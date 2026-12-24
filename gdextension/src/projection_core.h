@@ -35,6 +35,13 @@ public:
 
     // Monitors in real desktop pixels (Rect2i), OS order. Godot's own screen sizes can be scaled.
     Array monitor_rects() const;
+    // Same order: [{"rect": Rect2i, "name", "id", "device", "mirrors": int}]. id identifies the
+    // monitor model (EDID), mirrors >= 2 means Windows duplicates that picture on several displays.
+    Array monitors() const;
+    // A native window's real state: {"valid", "visible", "minimized", "rect": Rect2i}.
+    Dictionary window_state(int64_t native_handle) const;
+    // Local cameras: [{"name", "id"}], position N is source "N". id is the OS device path.
+    Array list_camera_devices() const;
 
     bool open_camera(const String& source, int width, int height);
     void close_camera();

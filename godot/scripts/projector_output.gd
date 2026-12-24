@@ -11,6 +11,10 @@ signal image_shown(image: Image)
 ## Images are made at this size and stretched over the window; Windows then scales the
 ## window back down, so each image pixel lands on one projector pixel.
 var native_size := Vector2i.ZERO
+## ProjectionCore, to ask Windows whether the window is really on screen (null: trust Godot).
+var core
+## The monitor rectangle in real pixels the window should cover (empty: not checked).
+var target_rect := Rect2i()
 var _rect: TextureRect
 var _texture: ImageTexture
 
@@ -39,8 +43,15 @@ func _init() -> void:
 ## fullscreen leaves it hidden (seen with Godot 4.5 on a laptop panel + HDMI projector), so
 ## the projector kept showing the desktop. A borderless, always-on-top window at the
 ## screen's exact rectangle looks the same and does show.
+##
+## Godot reports such a window as fullscreen once it covers the screen. Switching it back to
+## windowed while it is shown makes Windows hide it, though Godot still says visible (seen
+## on a 150% projector after Create opened first). So it is hidden before the switch and
+## shown again after.
 func show_on_screen(screen: int) -> void:
 	if mode != Window.MODE_WINDOWED:
+		if visible:
+			hide()
 		mode = Window.MODE_WINDOWED
 	always_on_top = true
 	current_screen = screen
@@ -48,6 +59,29 @@ func show_on_screen(screen: int) -> void:
 	size = DisplayServer.screen_get_size(screen)
 	if not visible:
 		show()
+
+
+func native_handle() -> int:
+	return DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE, get_window_id())
+
+
+## True only if the OS really shows the window, on the screen it was put on. Godot's own
+## `visible` can stay true after Windows has hidden the window.
+func is_really_shown() -> bool:
+	if not visible:
+		return false
+	if core == null or not core.has_method("window_state") or DisplayServer.get_name() == "headless":
+		return true
+	var st: Dictionary = core.window_state(native_handle())
+	if not st.get("valid", false):
+		return OS.get_name() != "Windows"
+	if not st.visible or st.minimized:
+		return false
+	if target_rect.has_area():
+		var r: Rect2i = st.rect
+		var overlap := r.intersection(target_rect)
+		return overlap.get_area() >= target_rect.get_area() * 0.95
+	return true
 
 
 ## Native resolution of the screen this window is on.

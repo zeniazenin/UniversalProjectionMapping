@@ -50,8 +50,8 @@ std::string toUtf8(const wchar_t* w) {
 
 }  // namespace
 
-std::vector<std::string> listCameras() {
-    std::vector<std::string> names;
+std::vector<CameraDevice> listCameraDevices() {
+    std::vector<CameraDevice> names;
 #ifdef _WIN32
     // Same enumeration OpenCV's Media Foundation backend uses, so position N is camera index N.
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -70,7 +70,13 @@ std::vector<std::string> listCameras() {
                         n = toUtf8(name);
                         CoTaskMemFree(name);
                     }
-                    names.push_back(n.empty() ? "Camera " + std::to_string(i) : n);
+                    std::string link;
+                    if (SUCCEEDED(devices[i]->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                                                                 &name, &len))) {
+                        link = toUtf8(name);
+                        CoTaskMemFree(name);
+                    }
+                    names.push_back({n.empty() ? "Camera " + std::to_string(i) : n, link});
                     devices[i]->Release();
                 }
                 CoTaskMemFree(devices);
@@ -88,10 +94,18 @@ std::vector<std::string> listCameras() {
         std::ifstream f("/sys/class/video4linux/video" + std::to_string(i) + "/name");
         std::string n;
         std::getline(f, n);
-        while (names.size() < size_t(i)) names.push_back("");  // keep positions equal to indexes
-        names.push_back(n.empty() ? "Camera " + std::to_string(i) : n);
+        while (names.size() < size_t(i)) names.push_back({});  // keep positions equal to indexes
+        std::error_code ec;
+        const auto real = std::filesystem::canonical("/sys/class/video4linux/video" + std::to_string(i) + "/device", ec);
+        names.push_back({n.empty() ? "Camera " + std::to_string(i) : n, ec ? dev.string() : real.string()});
     }
 #endif
+    return names;
+}
+
+std::vector<std::string> listCameras() {
+    std::vector<std::string> names;
+    for (const CameraDevice& d : listCameraDevices()) names.push_back(d.name);
     return names;
 }
 

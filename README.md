@@ -10,12 +10,15 @@ Design doc: see the project's "Projection mapping app: MVP design" document.
 
 **Milestone 1: automatic calibration.**
 
-- Connect a camera: pick it by name from the list (USB cameras are listed with their Windows names), or choose a network stream (`rtsp://` / `http://`), a `.jpg` / `.png` still, or the simulated camera. The live picture shows as soon as you pick one, and the choice is remembered.
-- Pick the projector's screen; the app opens a fullscreen output window there.
+- Connect a camera: pick it by name from the list (USB cameras are listed with their Windows names), or choose a network stream (`rtsp://` / `http://`), a `.jpg` / `.png` still, or the simulated camera. The live picture shows as soon as you pick one. The choice is remembered by the camera itself (USB ids and name), so it holds when Windows renumbers cameras after a replug. With no choice yet, an external camera is preferred over the built-in one; infrared and virtual cameras are never picked by themselves. If the remembered camera is unplugged, the app says so and picks it up when it comes back.
+- Pick the projector's screen, listed by name (`Screen 2 · S2-TEK TV`); the app opens a fullscreen output window there and checks with Windows that it really shows. Screens are re-read when a projector is plugged in, and Duplicate mode (Win+P) is called out.
 - Camera placement guidance: the projector shows a white grid, the app finds it in the camera
   view and tells you to turn, tilt, move back or closer, fix focus or exposure.
 - Gray code structured light (46 patterns at 1080p) builds a per-pixel camera ↔ projector map.
-- The result (alignment error, measured coverage) is shown, saved, and reloaded on startup.
+- The result (alignment error, measured coverage) is shown, saved, and reloaded on startup. Each calibration
+  belongs to one projector (by its EDID name) and one camera. Plug in a different projector, even one with the
+  same resolution, and Setup opens with "New projector found"; the old one's calibration is kept and loads
+  by itself when you switch back.
 - Press **B** at any time to black out the projector. **Esc** cancels a running calibration.
 
 **Milestone 2: scene scan.**
@@ -78,8 +81,8 @@ and fill it in. Git ignores `.env`; never commit it.
 | `GEMINI_API_KEY` | Needed for scene scan. Get one at <https://aistudio.google.com/apikey>. |
 | `GEMINI_VISION_MODEL` | Finds the objects. Default `gemini-helium`. |
 | `GEMINI_IMAGE_MODEL` | Refines outlines. Default `gemini-nano-banana-3` (paid tier only). |
-| `CAMERA_SOURCE` | Camera selected at startup, overriding the remembered choice: `0`, `1`… (position in the camera list), a stream URL, an image path or `sim`. Leave empty to use the list. |
-| `PROJECTOR_SCREEN` | Projector screen selected at startup, 1 = first screen. |
+| `CAMERA_SOURCE` | Camera to use when none was picked in the app: part of a camera's name (`OBSBOT`), a stream URL, an image path or `sim`. A camera picked in the app wins. A bare number (`0`, `1`…) is a last resort, because Windows renumbers cameras when one is replugged. |
+| `PROJECTOR_SCREEN` | Projector screen selected at startup, 1 = first screen. Normally not needed: the app finds the projector it was calibrated with by its name. |
 
 Blank settings fall back to environment variables of the same name, then to the default.
 
@@ -152,6 +155,8 @@ godot --headless --path godot --script res://tests/effect_parse_test.gd   # desc
 # these render, so they need a GPU (or xvfb + Mesa):
 godot --path godot --script res://tests/effects_test.gd    # every effect stays inside its object
 godot --path godot --script res://tests/mapping_test.gd    # editor end to end with the simulated camera
+godot --headless --path godot --script res://tests/devices_test.gd   # camera and projector identity
+godot --path godot --script res://tests/projector_window_test.gd   # Windows: output window really shows
 # one real scan; needs a key, uses the network and may cost money:
 godot --headless --path godot --script res://tests/live_scan.gd -- photo.jpg --refine
 ```

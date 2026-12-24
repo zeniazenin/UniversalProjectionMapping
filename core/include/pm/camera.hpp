@@ -22,6 +22,15 @@ namespace pm {
 // An empty name marks an index with no camera (Linux, gaps in /dev/videoN).
 std::vector<std::string> listCameras();
 
+// A local camera with a stable identity. id is the OS device path (Windows: the symbolic link,
+// which names the USB vendor/product and port), so a choice survives other cameras being
+// plugged in or out, which renumbers indexes. Same order as listCameras().
+struct CameraDevice {
+    std::string name;
+    std::string id;
+};
+std::vector<CameraDevice> listCameraDevices();
+
 class Camera {
 public:
     Camera() = default;

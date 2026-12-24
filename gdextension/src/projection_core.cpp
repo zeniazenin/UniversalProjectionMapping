@@ -120,6 +120,41 @@ Array ProjectionCore::monitor_rects() const {
     return out;
 }
 
+Array ProjectionCore::monitors() const {
+    Array out;
+    for (const pm::MonitorInfo& m : pm::monitors()) {
+        Dictionary d;
+        d["rect"] = Rect2i(m.rect.x, m.rect.y, m.rect.width, m.rect.height);
+        d["name"] = String::utf8(m.name.c_str());
+        d["id"] = String::utf8(m.id.c_str());
+        d["device"] = String::utf8(m.device.c_str());
+        d["mirrors"] = m.mirrors;
+        out.push_back(d);
+    }
+    return out;
+}
+
+Dictionary ProjectionCore::window_state(int64_t native_handle) const {
+    const pm::WindowState s = pm::windowState(native_handle);
+    Dictionary d;
+    d["valid"] = s.valid;
+    d["visible"] = s.visible;
+    d["minimized"] = s.minimized;
+    d["rect"] = Rect2i(s.rect.x, s.rect.y, s.rect.width, s.rect.height);
+    return d;
+}
+
+Array ProjectionCore::list_camera_devices() const {
+    Array out;
+    for (const pm::CameraDevice& c : pm::listCameraDevices()) {
+        Dictionary d;
+        d["name"] = String::utf8(c.name.c_str());
+        d["id"] = String::utf8(c.id.c_str());
+        out.push_back(d);
+    }
+    return out;
+}
+
 void ProjectionCore::close_camera() {
     camera_.close();
     sim_ = false;
@@ -345,6 +380,9 @@ Ref<Image> ProjectionCore::render_outlines(const Array& outlines, const PackedCo
 void ProjectionCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("list_cameras"), &ProjectionCore::list_cameras);
     ClassDB::bind_method(D_METHOD("monitor_rects"), &ProjectionCore::monitor_rects);
+    ClassDB::bind_method(D_METHOD("monitors"), &ProjectionCore::monitors);
+    ClassDB::bind_method(D_METHOD("window_state", "native_handle"), &ProjectionCore::window_state);
+    ClassDB::bind_method(D_METHOD("list_camera_devices"), &ProjectionCore::list_camera_devices);
     ClassDB::bind_method(D_METHOD("open_camera", "source", "width", "height"), &ProjectionCore::open_camera, DEFVAL(0), DEFVAL(0));
     ClassDB::bind_method(D_METHOD("close_camera"), &ProjectionCore::close_camera);
     ClassDB::bind_method(D_METHOD("is_camera_open"), &ProjectionCore::is_camera_open);

@@ -56,6 +56,14 @@ var _simulated := false
 var _cancel_capture := false
 var _source := "0"           # chosen camera
 var _screen := 0             # chosen projector screen, from 0
+var _camera_pick := {}       # Devices.pick_camera() result at startup: why this camera, or which is missing
+var _camera_devices: Array = []  # ProjectionCore.list_camera_devices(), position N is source "N"
+var _device_signature := ""  # monitors last seen, to notice plugging in and out
+var _camera_signature := ""  # cameras last seen
+var _device_poll := 0.0
+var _output_check := 0.0
+var _output_warned := false
+var _calibration_note := ""  # said once Create is open, e.g. which saved calibration was loaded
 var _open_source := ""       # what the open camera was opened with
 var _camera_names := PackedStringArray()  # local cameras; position N is source "N"
 var _last_camera_item := -1
@@ -73,11 +81,8 @@ func _ready() -> void:
 	theme = UI.make_theme()
 	settings.load(settings_path)
 	# .env wins over what was used last time, so editing it always has an effect at startup.
-	_source = Env.get_value("CAMERA_SOURCE", settings.get_value("setup", "camera", "0"))
+	_source = settings.get_value("setup", "camera", "0")
 	_screen = settings.get_value("setup", "screen", 1 if DisplayServer.get_screen_count() > 1 else 0)
-	var env_screen := Env.get_value("PROJECTOR_SCREEN")
-	if env_screen.is_valid_int():
-		_screen = maxi(0, env_screen.to_int() - 1)
 	projector = ProjectorOutput.new()
 	add_child(projector)
 	projector.hide()
@@ -97,6 +102,8 @@ func _ready() -> void:
 		return
 	core = ClassDB.instantiate("ProjectionCore")
 	scanner.core = core
+	projector.core = core
+	_pick_devices_at_start()
 	scene.load_file(scene_path)
 	editor.show_name = settings.get_value("create", "show", "")
 	if FileAccess.file_exists(still_path):
@@ -104,9 +111,13 @@ func _ready() -> void:
 	if core.load_calibration(calibration_path):
 		var info: Dictionary = core.calibration_info()
 		_set_status("Loaded saved calibration (%.2f px error, %d%% measured)." % [info.rms_error, int(info.coverage * 100)])
+	_device_signature = _monitors_signature()
+	_camera_signature = _cameras_signature()
 	var why := _why_not_create()
 	if auto_open_create and why == "":
 		_start_map_step(true)
+		if _calibration_note != "":
+			_set_status(_calibration_note)
 	else:
 		_show_connect_step()
 		if auto_open_create and core.has_calibration():
@@ -114,21 +125,299 @@ func _ready() -> void:
 
 
 ## Why the saved setup can't be used as it is ("" when it can): Create opens directly only then.
+## A calibration belongs to one projector and one camera. When a different pair is connected
+## and a calibration for that pair was saved before, it is loaded instead.
 func _why_not_create() -> String:
-	if not core.has_calibration():
+	if _source == "" and _camera_pick.get("missing", "") != "":
+		return "%s isn't connected. Plug it in, or pick another camera in Setup." % _camera_pick.missing
+	if not core.has_calibration() and not _has_saved_calibration_for_current():
 		return "Not calibrated yet."
 	if _source == "sim":
-		return ""
+		return "" if core.has_calibration() else "Not calibrated yet."
 	if _source.is_valid_int():
-		if _source.to_int() >= core.list_cameras().size() or core.list_cameras()[_source.to_int()] == "":
+		if _source.to_int() >= _camera_devices.size() or String(_camera_devices[_source.to_int()].get("name", "")) == "":
 			return "The camera used for calibration isn't connected. Plug it in, or pick another camera and recalibrate."
-	var screens := DisplayServer.get_screen_count()
+	var screens := _screen_count()
+	if _mirrored_monitor() != {}:
+		return "Windows is showing the same picture on the projector and this screen. Press Win+P and choose Extend."
 	if screens < 2 or _screen >= screens:
 		return "The projector isn't connected as a second screen. Plug it in, press Win+P and choose Extend."
+	var why := _calibration_mismatch()
+	if why != "" and _load_saved_calibration_for_current():
+		why = _calibration_mismatch()
+		if why == "":
+			_calibration_note = "Loaded the saved calibration for %s." % Devices.monitor_name(_monitor(_screen), _screen)
+	if why != "":
+		return why
+	if not core.has_calibration():
+		return "Not calibrated yet."
 	var want := Vector2i(core.calibration_info().projector_size)
 	if _native_size(_screen) != want:
 		return "The projector's resolution changed since calibrating (%d × %d before). Recalibrate so effects line up." % [want.x, want.y]
 	return ""
+
+
+# ---------------------------------------------------------------- devices
+
+## Chooses the camera (by identity, see Devices.pick_camera) and the projector screen (the
+## monitor last calibrated with, wherever Windows now numbers it).
+func _pick_devices_at_start() -> void:
+	_camera_devices = _list_camera_devices()
+	var saved := {"source": settings.get_value("setup", "camera", ""),
+		"id": settings.get_value("setup", "camera_id", ""), "name": settings.get_value("setup", "camera_name", "")}
+	_camera_pick = Devices.pick_camera(_camera_devices, saved, Env.get_value("CAMERA_SOURCE"))
+	_source = _camera_pick.source
+	var env_screen := Env.get_value("PROJECTOR_SCREEN")
+	if env_screen.is_valid_int():
+		_screen = maxi(0, env_screen.to_int() - 1)
+		return
+	var want_id: String = settings.get_value("setup", "projector_id", "")
+	if want_id != "":
+		for i in _screen_count():
+			if _monitor(i).get("id", "") == want_id:
+				_screen = i
+				return
+	if _screen >= _screen_count():
+		_screen = _first_other_screen()
+
+
+## Device lists, as methods so tests can stand in for hardware.
+func _screen_count() -> int:
+	return DisplayServer.get_screen_count()
+
+
+func _all_monitors() -> Array:
+	return core.monitors() if core and core.has_method("monitors") else []
+
+
+func _list_camera_devices() -> Array:
+	return core.list_camera_devices() if core and core.has_method("list_camera_devices") else []
+
+
+func _first_other_screen() -> int:
+	for i in _screen_count():
+		if i != DisplayServer.window_get_current_screen():
+			return i
+	return 0
+
+
+## The monitor behind a Godot screen: {"rect", "name", "id", "device", "mirrors"}, {} if unknown.
+func _monitor(screen: int) -> Dictionary:
+	if core == null or screen < 0 or screen >= DisplayServer.get_screen_count():
+		return {}
+	return Devices.monitor_for_screen(DisplayServer.screen_get_position(screen), DisplayServer.screen_get_size(screen), _all_monitors())
+
+
+## A monitor Windows duplicates onto another display, or {}.
+func _mirrored_monitor() -> Dictionary:
+	for m: Dictionary in _all_monitors():
+		if int(m.get("mirrors", 1)) > 1:
+			return m
+	return {}
+
+
+## Identity of the chosen camera: USB ids + name for a local camera, else the source itself.
+func _camera_identity() -> String:
+	if _source.is_valid_int():
+		var i := _source.to_int()
+		if i < _camera_devices.size():
+			return Devices.camera_id(_camera_devices[i])
+		return ""
+	return _source
+
+
+func _camera_display_name() -> String:
+	if _source.is_valid_int() and _source.to_int() < _camera_devices.size():
+		return String(_camera_devices[_source.to_int()].get("name", ""))
+	return _source
+
+
+func _meta_path(cal_path: String) -> String:
+	return cal_path + ".json"
+
+
+## Where calibrations of other projector + camera pairs are kept, so switching back works.
+func _library_dir() -> String:
+	return calibration_path.get_basename() + "_saved"
+
+
+func _read_meta(cal_path: String) -> Dictionary:
+	if not FileAccess.file_exists(_meta_path(cal_path)):
+		return {}
+	var v = JSON.parse_string(FileAccess.get_file_as_string(_meta_path(cal_path)))
+	return v if v is Dictionary else {}
+
+
+func _current_meta() -> Dictionary:
+	var m := _monitor(_screen)
+	var size := _native_size(_screen)
+	if core and core.has_calibration():
+		size = Vector2i(core.calibration_info().projector_size)
+	return {"projector_id": m.get("id", ""), "projector_name": Devices.monitor_name(m, _screen),
+		"camera_id": _camera_identity(), "camera_name": _camera_display_name(),
+		"projector_size": [size.x, size.y], "saved": Time.get_datetime_string_from_system()}
+
+
+func _calibration_mismatch() -> String:
+	if _source == "sim":
+		return ""
+	return Devices.calibration_mismatch(_read_meta(calibration_path) if core.has_calibration() else {},
+		_monitor(_screen), _camera_identity(), _camera_display_name(), _native_size(_screen))
+
+
+func _saved_calibration_path() -> String:
+	var m := _monitor(_screen)
+	if m.get("id", "") == "" or _camera_identity() == "":
+		return ""
+	return _library_dir().path_join(Devices.calibration_key(m.id, _camera_identity()) + ".pmcal")
+
+
+func _has_saved_calibration_for_current() -> bool:
+	var p := _saved_calibration_path()
+	return p != "" and FileAccess.file_exists(p)
+
+
+## Loads the calibration saved earlier for the connected projector + camera, if any, and
+## makes it the current one.
+func _load_saved_calibration_for_current() -> bool:
+	var p := _saved_calibration_path()
+	if p == "" or not FileAccess.file_exists(p) or not core.load_calibration(p):
+		return false
+	DirAccess.copy_absolute(ProjectSettings.globalize_path(p), ProjectSettings.globalize_path(calibration_path))
+	DirAccess.copy_absolute(ProjectSettings.globalize_path(_meta_path(p)), ProjectSettings.globalize_path(_meta_path(calibration_path)))
+	return true
+
+
+## Saves a new calibration with who it belongs to, and keeps a copy per projector + camera.
+## A calibration from before identities were saved is kept aside rather than overwritten.
+func _save_calibration() -> void:
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_library_dir()))
+	var prev := _read_meta(calibration_path)
+	if FileAccess.file_exists(calibration_path) and not prev.is_empty() and String(prev.get("projector_id", "")) != "":
+		var keep := _library_dir().path_join(Devices.calibration_key(prev.projector_id, prev.get("camera_id", "")) + ".pmcal")
+		if not FileAccess.file_exists(keep):
+			DirAccess.copy_absolute(ProjectSettings.globalize_path(calibration_path), ProjectSettings.globalize_path(keep))
+			DirAccess.copy_absolute(ProjectSettings.globalize_path(_meta_path(calibration_path)), ProjectSettings.globalize_path(_meta_path(keep)))
+	if FileAccess.file_exists(calibration_path) and prev.is_empty():
+		var aside := _library_dir().path_join("unidentified-%d.pmcal" % int(Time.get_unix_time_from_system()))
+		DirAccess.copy_absolute(ProjectSettings.globalize_path(calibration_path), ProjectSettings.globalize_path(aside))
+	core.save_calibration(calibration_path)
+	var meta := _current_meta()
+	var f := FileAccess.open(_meta_path(calibration_path), FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(meta, "  "))
+		f.close()
+	var lib := _saved_calibration_path()
+	if lib != "":
+		DirAccess.copy_absolute(ProjectSettings.globalize_path(calibration_path), ProjectSettings.globalize_path(lib))
+		DirAccess.copy_absolute(ProjectSettings.globalize_path(_meta_path(calibration_path)), ProjectSettings.globalize_path(_meta_path(lib)))
+	settings.set_value("setup", "projector_id", meta.projector_id)
+	settings.save(settings_path)
+
+
+## Short fingerprints of the connected monitors and cameras.
+func _monitors_signature() -> String:
+	if core == null or not core.has_method("monitors"):
+		return ""
+	var parts := PackedStringArray()
+	for m: Dictionary in _all_monitors():
+		parts.append("%s@%s x%d" % [m.id, m.rect, m.mirrors])
+	parts.append(str(DisplayServer.get_screen_count()))
+	return "|".join(parts)
+
+
+func _cameras_signature() -> String:
+	var parts := PackedStringArray()
+	if core and core.has_method("list_camera_devices"):
+		for c: Dictionary in _list_camera_devices():
+			parts.append(Devices.camera_id(c))
+	return "|".join(parts)
+
+
+## Notices cameras and projectors being plugged in or out.
+func _watch_devices(delta: float) -> void:
+	if core == null or not core.has_method("monitors") or DisplayServer.get_name() == "headless":
+		return
+	_device_poll += delta
+	if _device_poll < 1.5:
+		return
+	_device_poll = 0.0
+	var changed := false
+	var mon := _monitors_signature()
+	if mon != _device_signature:
+		changed = _device_signature != ""
+		_device_signature = mon
+	# Enumerating cameras takes a moment, so only on the Connect step or while waiting for one.
+	var cams := false
+	if step == Step.CONNECT or (_source == "" and _camera_pick.get("missing", "") != ""):
+		var cs := _cameras_signature()
+		if cs != _camera_signature:
+			cams = _camera_signature != ""
+			_camera_signature = cs
+	if changed or cams:
+		_on_devices_changed(cams)
+
+
+func _on_devices_changed(cameras_checked: bool) -> void:
+	if cameras_checked:
+		_camera_devices = _list_camera_devices()
+		if _source == "" and _camera_pick.get("missing", "") != "":
+			var saved := {"source": "", "id": settings.get_value("setup", "camera_id", ""),
+				"name": settings.get_value("setup", "camera_name", "")}
+			var again: Dictionary = Devices.pick_camera(_camera_devices, saved, Env.get_value("CAMERA_SOURCE"))
+			if again.source != "":
+				_camera_pick = again
+				_source = again.source
+				_set_status("%s is connected." % _camera_display_name())
+	if step == Step.CONNECT:
+		var keep := screen_select.get_selected_id() if screen_select else _screen
+		_camera_names = []
+		_show_connect_step()
+		if screen_select and screen_select.get_item_index(keep) >= 0:
+			screen_select.select(screen_select.get_item_index(keep))
+	if editor and editor.is_open():
+		editor._update_output_status()
+
+
+## Shows the projector window and checks that Windows really shows it on that screen; tries
+## once more if not, then says so. Returns true when it is on screen.
+func _show_projector_checked(screen: int) -> bool:
+	_show_projector(screen)
+	if DisplayServer.get_name() == "headless":
+		return true
+	for i in 6:
+		await get_tree().process_frame
+	if projector.is_really_shown():
+		_output_warned = false
+		return true
+	projector.hide()
+	await get_tree().process_frame
+	_show_projector(screen)
+	for i in 10:
+		await get_tree().process_frame
+	if projector.is_really_shown():
+		_output_warned = false
+		return true
+	_set_status("The projector window didn't appear on screen %d. Check that the projector is on and set to Extend (Win+P), then press Back and Connect again." % (screen + 1), true)
+	return false
+
+
+## While something should be on the projector, re-shows the window if Windows hid it.
+func _watch_output(delta: float) -> void:
+	_output_check += delta
+	if _output_check < 1.0 or not projector.visible:
+		return
+	_output_check = 0.0
+	if projector.is_really_shown():
+		return
+	_show_projector(projector.current_screen)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if not projector.is_really_shown() and not _output_warned:
+		_output_warned = true
+		_set_status("The projector window isn't showing. Check the projector is on and set to Extend (Win+P).", true)
+	if editor and editor.is_open():
+		editor._update_output_status()
 
 
 ## Window scale from the screen's DPI, so the UI is the same physical size on a 200% laptop panel.
@@ -161,6 +450,8 @@ func _apply_ui_scale() -> void:
 func _process(delta: float) -> void:
 	if core == null:
 		return
+	_watch_devices(delta)
+	_watch_output(delta)
 	if not core.is_camera_open():
 		if _open_source != "":
 			# The capture thread gave up (unplugged, or another app holds the camera).
@@ -335,15 +626,20 @@ func _show_connect_step() -> void:
 	screen_select.custom_minimum_size = Vector2(0, 44)
 	for i in DisplayServer.get_screen_count():
 		var sz := _native_size(i)
-		screen_select.add_item("Screen %d  (%d × %d)%s" % [i + 1, sz.x, sz.y,
+		var mname := String(_monitor(i).get("name", ""))
+		screen_select.add_item("Screen %d%s  (%d × %d)%s" % [i + 1, ("  ·  " + mname) if mname != "" else "", sz.x, sz.y,
 			"  · this window" if i == DisplayServer.window_get_current_screen() else ""], i)
 	if screen_select.item_count == 0:
 		screen_select.add_item("Screen 1", 0)
 	screen_select.select(clampi(_screen, 0, screen_select.item_count - 1))
 	panel.add_child(screen_select)
-	if DisplayServer.get_screen_count() < 2:
+	if not _mirrored_monitor().is_empty():
+		panel.add_child(UI.label("Windows is duplicating this screen on the projector. Press Win+P and choose Extend, so the projector gets its own picture.", UI.FONT_SMALL, UI.WARN, true))
+	elif DisplayServer.get_screen_count() < 2:
 		var warn := UI.label("Only this screen is connected. Plug in the projector, then press Win+P and choose Extend (not Duplicate). It will appear here.", UI.FONT_SMALL, UI.WARN, true)
 		panel.add_child(warn)
+	elif core and core.has_calibration() and _calibration_mismatch() != "":
+		panel.add_child(UI.label(_calibration_mismatch(), UI.FONT_SMALL, UI.WARN, true))
 
 	var cam_label := Label.new()
 	cam_label.text = "Camera"
@@ -374,6 +670,10 @@ func _show_connect_step() -> void:
 	camera_url.text_submitted.connect(func(t: String): _choose_source(t.strip_edges()))
 	panel.add_child(camera_url)
 	_fill_camera_list()
+	if _source == "" and _camera_pick.get("missing", "") != "":
+		panel.add_child(UI.label("%s isn't connected. Plug it in and it will be picked up, or choose another camera." % _camera_pick.missing, UI.FONT_SMALL, UI.WARN, true))
+	elif _camera_pick.get("from_env", false) and _camera_pick.get("source", "") == _source:
+		panel.add_child(UI.label("Chosen by CAMERA_SOURCE in .env. Picking a camera here overrides it.", UI.FONT_SMALL, UI.TEXT_FAINT, true))
 
 	_button("Connect and calibrate", true, _on_connect)
 	if core and core.has_calibration():
@@ -389,7 +689,10 @@ func _show_connect_step() -> void:
 ## Rebuilds the camera dropdown: local cameras by name, then the other kinds of source.
 func _fill_camera_list() -> void:
 	if _camera_names.is_empty() and core:
-		_camera_names = core.list_cameras()
+		_camera_devices = _list_camera_devices()
+		_camera_names = PackedStringArray()
+		for d: Dictionary in _camera_devices:
+			_camera_names.append(String(d.get("name", "")))
 	camera_select.clear()
 	for i in _camera_names.size():
 		if _camera_names[i] != "":
@@ -450,7 +753,8 @@ func _choose_source(source: String, open := true) -> void:
 	if source == "":
 		return
 	_source = source
-	settings.set_value("setup", "camera", _source)
+	_camera_pick = {"source": source, "why": "picked", "missing": "", "from_env": false}
+	_remember_camera()
 	settings.save(settings_path)
 	camera_url.visible = false
 	_fill_camera_list()
@@ -474,7 +778,7 @@ func _on_connect() -> void:
 	if not _open_camera(_source):
 		return
 	core.set_auto_exposure(true)
-	_show_projector(screen)
+	_show_projector_checked(screen)  # checks in the background and says so if Windows hides it
 	_set_status("Connected. Projector is %d × %d." % [projector.resolution().x, projector.resolution().y])
 	_show_place_step()
 
@@ -493,8 +797,19 @@ func _save_connection() -> void:
 	if camera_url.visible and camera_url.text.strip_edges() != "":
 		_source = camera_url.text.strip_edges()
 	settings.set_value("setup", "screen", _screen)
-	settings.set_value("setup", "camera", _source)
+	_remember_camera()
 	settings.save(settings_path)
+
+
+## Stores the camera choice by identity, so it holds when Windows renumbers cameras.
+func _remember_camera() -> void:
+	settings.set_value("setup", "camera", _source)
+	if _source.is_valid_int() and _source.to_int() < _camera_devices.size():
+		settings.set_value("setup", "camera_id", Devices.camera_id(_camera_devices[_source.to_int()]))
+		settings.set_value("setup", "camera_name", _camera_devices[_source.to_int()].get("name", ""))
+	elif _source != "":
+		settings.set_value("setup", "camera_id", "")
+		settings.set_value("setup", "camera_name", "")
 
 
 func _open_camera(source: String) -> bool:
@@ -514,6 +829,8 @@ func _open_camera(source: String) -> bool:
 
 func _show_projector(screen: int) -> void:
 	projector.native_size = _native_size(screen)
+	var m := _monitor(screen)
+	projector.target_rect = Rect2i(m.rect) if not m.is_empty() else Rect2i()
 	projector.show_on_screen(screen)
 
 
@@ -521,15 +838,11 @@ func _show_projector(screen: int) -> void:
 ## Windows, so a 1080p projector next to a 200% laptop panel shows up as 3840 × 2160.
 func _native_size(screen: int) -> Vector2i:
 	var g := DisplayServer.screen_get_size(screen)
-	var g_pos := DisplayServer.screen_get_position(screen)
+	var m := _monitor(screen)
+	if not m.is_empty():
+		return Rect2i(m.rect).size
 	if core == null or g.x <= 0 or g.y <= 0:
 		return g
-	for r: Rect2i in core.monitor_rects():
-		var k := float(g.x) / r.size.x
-		if k < 1.0 or absf(float(g.y) / r.size.y - k) > 0.01:
-			continue
-		if Vector2(g_pos).distance_to(Vector2(r.position) * k) <= 4.0:
-			return r.size
 	return g
 
 
@@ -662,7 +975,7 @@ func _on_start_calibration() -> void:
 		_set_status(result.get("error", "Calibration failed."), true)
 		_show_place_step()
 		return
-	core.save_calibration(calibration_path)
+	_save_calibration()
 	_show_result_step(result)
 
 
@@ -720,8 +1033,8 @@ func _start_map_step(use_calibration: bool) -> void:
 	_use_calibration = use_calibration and core.has_calibration()
 	var screens := DisplayServer.get_screen_count()
 	if screens > 1 and _screen < screens and _screen != DisplayServer.window_get_current_screen() \
-			and (projector.native_size == Vector2i.ZERO or projector.current_screen != _screen or not projector.visible):
-		_show_projector(_screen)
+			and (projector.native_size == Vector2i.ZERO or projector.current_screen != _screen or not projector.is_really_shown()):
+		_show_projector_checked(_screen)
 	_show_map_step()
 
 
@@ -781,9 +1094,16 @@ func output_status() -> Dictionary:
 	if screens < 2:
 		return {"ok": false, "text": "No projector found: plug it in, then Win+P → Extend",
 			"help": "Windows sees only one screen. If the projector is plugged in, Windows is probably duplicating this screen: press Win+P and choose Extend. Then press Recalibrate if the projector moved."}
+	var mirrored := _mirrored_monitor()
+	if not mirrored.is_empty():
+		return {"ok": false, "text": "Projector is duplicating this screen: Win+P → Extend",
+			"help": "Windows shows the same picture on both screens, so the show can't go to the projector alone. Press Win+P and choose Extend."}
 	if not projector.visible:
 		return {"ok": false, "text": "Projector output is off: press Recalibrate to set it up",
 			"help": "The output window isn't open. Setup picks the projector's screen."}
+	if not projector.is_really_shown():
+		return {"ok": false, "text": "Projector window isn't showing on screen %d" % (projector.current_screen + 1),
+			"help": "Windows hid the output window. The app tries to show it again; if this stays, press Recalibrate and Connect."}
 	if projector.current_screen == DisplayServer.window_get_current_screen():
 		return {"ok": false, "text": "Output is on this screen, not the projector",
 			"help": "Pick the projector's screen in Setup, or move this window to the other screen."}
@@ -793,7 +1113,8 @@ func output_status() -> Dictionary:
 		cal = "  ·  calibrated"
 	else:
 		cal = "  ·  not calibrated"
-	return {"ok": true, "text": "Screen %d  ·  %d × %d%s" % [projector.current_screen + 1, res.x, res.y, cal],
+	var pname := Devices.monitor_name(_monitor(projector.current_screen), projector.current_screen)
+	return {"ok": true, "text": "%s  ·  %d × %d%s" % [pname, res.x, res.y, cal],
 		"help": "The show goes to screen %d at its full resolution." % (projector.current_screen + 1)}
 
 
